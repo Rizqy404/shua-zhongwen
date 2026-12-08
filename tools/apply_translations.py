@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from process import LIB, load_cedict, words_for  # noqa: E402
+from process import LIB, build_catalog, load_cedict, words_for  # noqa: E402
+from levels import annotate  # noqa: E402
 
 
 def main(path):
@@ -34,8 +35,10 @@ def main(path):
                 seg["words"] = words_for(zh, cedict, jieba, pinyin, Style)
                 seg["py"] = " ".join(w["py"] for w in seg["words"] if "py" in w)
             seg["en"] = en
+        annotate(clip)
         f.write_text(json.dumps(clip, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"ok {cid}")
+    build_catalog()
 
 
 if __name__ == "__main__":

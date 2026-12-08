@@ -16,6 +16,35 @@
   let saved = store.get("saved", []);
   const seen = new Set(store.get("seen", []));
 
+  // ---------- what you know: drives the level-based feed ----------
+  // words[w] = { t: times tapped, x: times heard without tapping, k: true/false once decided }
+  const words = store.get("words", {});
+  const LEVELS = [[0, "零基础"], [1, "HSK 1"], [2, "HSK 2"], [3, "HSK 3"], [4, "HSK 4"], [5, "HSK 5"], [6, "HSK 6"], [7, "HSK 7-9"]];
+  const KNOWN_AFTER = 5; // heard this many times without tapping = known
+  let wordsDirty = false;
+  function isKnown(w, h) {
+    const st = words[w];
+    if (st && st.k !== undefined) return st.k;
+    if (st && st.x >= KNOWN_AFTER) return true;
+    return h <= (settings.level ?? 0);
+  }
+  function markWord(w, patch) { words[w] = Object.assign(words[w] || {}, patch); wordsDirty = true; }
+  function heardSentence(seg) {
+    seg.words.forEach((w) => { if (w.h && words[w.w]?.k !== false) markWord(w.w, { x: (words[w.w]?.x || 0) + 1 }); });
+  }
+  function coverage(meta) {
+    const v = meta.v || [];
+    return v.length ? v.filter(([w, h]) => isKnown(w, h)).length / v.length : 1;
+  }
+  // best around 85-95% known; too hard counts against a clip more than too easy
+  function difficultyScore(cov) { return cov < 0.85 ? (0.85 - cov) * 2 : cov > 0.95 ? cov - 0.95 : 0; }
+  function levelName(l) { return l >= 8 ? "超纲" : (LEVELS.find((x) => x[0] === l) || [0, "HSK " + l])[1]; }
+  function badge(card) {
+    const cov = coverage(card.meta), b = $(".lvl", card.el);
+    b.textContent = `${levelName(card.meta.level || 0)} · 认识 ${Math.round(cov * 100)}%`;
+    b.className = "lvl " + (cov < 0.85 ? "hard" : cov > 0.95 ? "easy" : "good");
+  }
+
   function toast(msg) {
     const t = $("#toast");
     t.textContent = msg; t.classList.remove("hidden");
@@ -42,8 +71,10 @@
     let cat;
     try { cat = await src.catalog(); } catch (e) { return showEmpty("读取视频目录失败：" + e.message, src.signIn); }
     $("#empty").classList.add("hidden");
-    // unseen clips first, newest first within each group
-    const clips = cat.clips.slice().sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (b.date > a.date ? 1 : -1));
+    // unseen clips first; within each group the ones closest to your level, then newest
+    const score = new Map(cat.clips.map((c) => [c.id, difficultyScore(coverage(c))]));
+    const clips = cat.clips.slice().sort((a, b) => (seen.has(a.id) - seen.has(b.id)) ||
+      (score.get(a.id) - score.get(b.id)) || (b.date > a.date ? 1 : -1));
     feed.innerHTML = "";
     cards.length = 0;
     clips.forEach((c, i) => cards.push(makeCard(c, i)));
@@ -65,7 +96,7 @@
     el.innerHTML = `
       <div class="vwrap"><video playsinline webkit-playsinline preload="none"></video>
         <div class="big-play hidden">▶</div><div class="loading">加载中…</div></div>
-      <div class="meta"><b>${esc(meta.creator)}</b> · ${esc(meta.title)}</div>
+      <div class="meta"><span class="lvl"></span><b>${esc(meta.creator)}</b> · ${esc(meta.title)}</div>
       <div class="subs">
         <div class="sub prev"></div>
         <div class="sub cur"></div>
@@ -90,6 +121,7 @@
     feed.appendChild(el);
     const card = { el, meta, index, video: $("video", el), clip: null, seg: -1, loop: false, loaded: false };
     el._card = card;
+    badge(card);
     src.thumbUrl(meta.id).then((u) => { card.video.poster = u; }).catch(() => {});
 
     card.video.addEventListener("click", () => togglePlay(card));
@@ -215,14 +247,19 @@
         // the next sentence often starts exactly where this one ends, so pause on either signal
         const ending = cur && (t >= cur.e - 0.05 || i > c.seg);
         if (settings.pauseEach && !c.shadowing && ending && c.pausedAt !== c.seg) pauseForShadow(c, cur);
-        else if (i !== c.seg && segs.length) renderSub(c, i);
+        else if (i !== c.seg && segs.length) {
+          if (i === c.seg + 1 && cur) heardSentence(cur); // played through a sentence without tapping its words
+          renderSub(c, i);
+        }
       }
       if (overLimit()) { c.video.pause(); showWall(); }
     }
     requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
-  setInterval(() => store.set("usage", usage), 5000);
+  function saveWords() { if (wordsDirty) { store.set("words", words); wordsDirty = false; } }
+  setInterval(() => { store.set("usage", usage); saveWords(); }, 5000);
+  window.addEventListener("pagehide", saveWords);
   document.addEventListener("visibilitychange", () => { store.set("usage", usage); if (document.hidden && active) active.video.pause(); });
 
   // ---------- controls ----------
@@ -306,6 +343,7 @@
   function wordPopup(card, wi) {
     const s = card.clip.segments[card.seg], w = s.words[wi];
     card.video.pause();
+    if (w.h) { markWord(w.w, { t: (words[w.w]?.t || 0) + 1, k: false }); saveWords(); badge(card); }
     popWord = { kind: "word", zh: w.w, py: w.py, en: w.g, ctx: s.zh, clip: card.meta.id, s: s.s, e: s.e, box: 0, due: 0 };
     $("#pop-w").textContent = w.w; $("#pop-py").textContent = w.py; $("#pop-g").textContent = w.g || "（词典里没有）";
     $("#pop-save").textContent = saved.some((x) => x.kind === "word" && x.zh === w.w) ? "已收藏" : "收藏这个词";
@@ -362,8 +400,16 @@
     $("#rv-back").classList.remove("hidden");
     $("#rv-show").classList.add("hidden"); $("#rv-again").classList.remove("hidden"); $("#rv-good").classList.remove("hidden");
   };
-  $("#rv-good").onclick = () => { const x = queue.shift(); x.box = Math.min((x.box || 0) + 1, DAYS.length - 1); x.due = Date.now() + DAYS[x.box] * 864e5; store.set("saved", saved); showCard(); };
-  $("#rv-again").onclick = () => { const x = queue.shift(); x.box = 0; x.due = 0; queue.push(x); store.set("saved", saved); showCard(); };
+  $("#rv-good").onclick = () => {
+    const x = queue.shift(); x.box = Math.min((x.box || 0) + 1, DAYS.length - 1); x.due = Date.now() + DAYS[x.box] * 864e5;
+    if (x.kind === "word" && x.box >= 2) { markWord(x.zh, { k: true }); saveWords(); } // remembered twice in a row
+    store.set("saved", saved); showCard();
+  };
+  $("#rv-again").onclick = () => {
+    const x = queue.shift(); x.box = 0; x.due = 0; queue.push(x);
+    if (x.kind === "word") { markWord(x.zh, { k: false }); saveWords(); }
+    store.set("saved", saved); showCard();
+  };
   $("#rv-close").onclick = () => { $("#review").classList.add("hidden"); renderSaved(); };
 
   // ---------- settings ----------
@@ -372,6 +418,9 @@
     $("#set-en").checked = settings.en; $("#set-py").checked = settings.py; $("#set-auto").checked = settings.autoResume;
     $("#today-min").textContent = Math.round(usage.sec / 60);
     $("#source-name").textContent = src.name;
+    $("#set-level").value = settings.level ?? 0;
+    $("#known-count").textContent = Object.values(words).filter((s) => s.k === true || (s.k === undefined && s.x >= KNOWN_AFTER)).length
+      + " 个（另加 " + levelName(settings.level ?? 0) + " 以内的词）";
     const isDrive = !!src.signIn;
     $("#signin-btn").classList.toggle("hidden", !isDrive || !src.needsSignIn());
     $("#signout-btn").classList.toggle("hidden", !isDrive || src.needsSignIn());
@@ -383,6 +432,19 @@
   $("#signin-btn").onclick = () => src.signIn().then(() => { renderSettings(); showScreen("feed"); start(); }).catch((e) => toast(e.message));
   $("#signout-btn").onclick = () => { src.signOut(); renderSettings(); feed.innerHTML = ""; showEmpty("已退出。", true); };
 
+  // ---------- level picker ----------
+  $("#set-level").innerHTML = LEVELS.map(([v, n]) => `<option value="${v}">${n}</option>`).join("");
+  $("#set-level").onchange = (e) => { settings.level = +e.target.value; store.set("settings", settings); renderSettings(); restart(); };
+  $("#level-buttons").innerHTML = LEVELS.map(([v, n]) => `<button class="pill ghost" data-l="${v}">${n}</button>`).join("");
+  $("#level-buttons").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-l]"); if (!b) return;
+    settings.level = +b.dataset.l; store.set("settings", settings);
+    $("#level-pick").classList.add("hidden"); start();
+  });
+  // re-rank the feed (after a level change); keeps you on the first clip
+  function restart() { if (active) active.video.pause(); active = null; start(); }
+
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js");
-  start();
+  if (settings.level === undefined) $("#level-pick").classList.remove("hidden");
+  else start();
 })();

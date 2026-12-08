@@ -69,4 +69,12 @@ $env:PYTHONUTF8=1; python tools\process.py "$HOME\Downloads\抖音视频下载\<
 `python tools\apply_translations.py data\translations-xxx.json`。
 4) 把新文件上传到 Drive 的 ShuaZhongwen 文件夹（第 1 步）。
 
+## 按水平推荐是怎么算的
+
+- 每个视频在电脑上处理时会标出每个词的 HSK 3.0 等级（`tools/levels.py`，词表来自 drkameleon/complete-hsk-vocabulary，MIT 许可）。视频等级 = 能覆盖 90% 词语的 HSK 等级。
+- 手机上第一次打开会问你的水平。你水平以内的词先当作"认识"。
+- 点过的词 → 不认识；一个词听过 5 次都没点 → 认识；收藏的词复习"记住了"连续两次 → 认识，"还不会" → 不认识。
+- 每个视频显示"认识 xx%"：绿色 85–95%（最适合），橙色太难，灰色太简单。没看过的视频里，越接近 85–95% 越排前面。
+- 这些记录只存在手机浏览器里（localStorage），换手机或清除浏览器数据会丢失。
+
 在电脑上预览：`python -m http.server 8780 --directory D:\Commercial\shua-zhongwen`，打开 <http://localhost:8780/app/>（这时直接读本地 library，不用登录）。

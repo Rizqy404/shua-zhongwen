@@ -25,6 +25,9 @@
 <section id="screen-settings" class="screen">
   <header class="bar"><h1>设置</h1></header>
   <div class="settings">
+    <label class="row">我的中文水平
+      <select id="set-level"></select></label>
+    <div class="row">应用认为你认识的词 <b id="known-count">0</b></div>
     <label class="row">每天学习上限（分钟）
       <input id="set-limit" type="number" min="5" max="240" step="5"></label>
     <label class="row">默认显示英文
@@ -78,6 +81,14 @@
     </div>
     <button id="rv-close" class="x" aria-label="关闭">×</button>
     <div id="rv-left" class="rv-left"></div>
+  </div>
+</div>
+
+<div id="level-pick" class="wall hidden">
+  <div>
+    <h2>你的中文水平？</h2>
+    <p>应用会优先推荐你能看懂大约 90% 的视频。以后可以在"设置"里改。</p>
+    <div id="level-buttons" class="level-buttons"></div>
   </div>
 </div>
 

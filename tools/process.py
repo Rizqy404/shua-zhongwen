@@ -23,6 +23,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from levels import annotate  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "library"
 CEDICT = ROOT / "data" / "cedict_ts.u8"
@@ -135,8 +138,8 @@ def main():
                 segs.append({"s": round(s["start"], 2), "e": round(s["end"], 2), "zh": zh,
                              "py": " ".join(w["py"] for w in words if "py" in w),
                              "en": "", "words": words})
-            clip = {"id": vid, "creator": creator, "title": title, "date": date,
-                    "duration": probe_duration(out_mp4), "segments": segs}
+            clip = annotate({"id": vid, "creator": creator, "title": title, "date": date,
+                             "duration": probe_duration(out_mp4), "segments": segs})
             out_json.write_text(json.dumps(clip, ensure_ascii=False, indent=1), encoding="utf-8")
             print(f"   {len(segs)} sentences")
     build_catalog()
@@ -149,7 +152,7 @@ def build_catalog():
             continue
         c = json.loads(j.read_text(encoding="utf-8"))
         items.append({k: c[k] for k in ("id", "creator", "title", "date", "duration")} |
-                     {"n": len(c["segments"])})
+                     {"n": len(c["segments"]), "level": c.get("level", 0), "v": c.get("v", [])})
     items.sort(key=lambda x: x["date"], reverse=True)
     (LIB / "catalog.json").write_text(json.dumps({"version": 1, "clips": items}, ensure_ascii=False,
                                                  indent=1), encoding="utf-8")
