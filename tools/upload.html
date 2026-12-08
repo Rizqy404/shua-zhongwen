@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>刷中文 · 上传到 Drive</title>
+<style>
+  body { font-family: system-ui, "Microsoft YaHei", sans-serif; background: #101418; color: #eef2f4; max-width: 720px; margin: 30px auto; padding: 0 16px; }
+  button { font: inherit; background: #ff5a4f; color: #fff; border: 0; border-radius: 999px; padding: 10px 20px; margin-right: 8px; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  #log { background: #182026; border-radius: 10px; padding: 12px; white-space: pre-wrap; font-size: 13px; line-height: 1.6; min-height: 120px; margin-top: 16px; }
+  .dim { color: #8b9aa5; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>上传视频到 Google Drive</h1>
+<p class="dim">只在电脑上用：打开 http://localhost:8780/tools/upload.html。把 library/ 里新的视频、封面和字幕传到 Drive 的 ShuaZhongwen 文件夹；已有的视频跳过，字幕和 catalog.json 会更新。</p>
+<button id="signin">① 用 Google 登录</button>
+<button id="upload" disabled>② 开始上传</button>
+<div id="log"></div>
+<script src="../app/config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+const cfg = window.SHUA_CONFIG, LIB = "../library/";
+const API = "https://www.googleapis.com/drive/v3/files", UP = "https://www.googleapis.com/upload/drive/v3/files";
+let token = null;
+const log = (s) => { const el = document.getElementById("log"); el.textContent += s + "\n"; el.scrollTop = 1e9; };
+
+document.getElementById("signin").onclick = () => {
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: cfg.googleClientId,
+    scope: "https://www.googleapis.com/auth/drive",
+    callback: (r) => {
+      if (r.error) return log("登录失败：" + r.error);
+      token = r.access_token; log("已登录 ✓");
+      document.getElementById("upload").disabled = false;
+    },
+    error_callback: (e) => log("登录窗口问题：" + (e.type || e.message || JSON.stringify(e)) + "（如果窗口被拦截，请允许弹出窗口后再点一次）"),
+  });
+  log("正在打开 Google 登录窗口…");
+  client.requestAccessToken({ prompt: "consent" });
+};
+
+async function api(url, opts = {}) {
+  const r = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + token, ...(opts.headers || {}) } });
+  if (!r.ok) throw new Error(r.status + " " + (await r.text()).slice(0, 200));
+  return r.json();
+}
+
+async function listAll(q) {
+  const out = []; let pageToken = "";
+  do {
+    const p = await api(`${API}?q=${encodeURIComponent(q)}&pageSize=1000&fields=nextPageToken,files(id,name,size)` + (pageToken ? "&pageToken=" + pageToken : ""));
+    out.push(...p.files); pageToken = p.nextPageToken || "";
+  } while (pageToken);
+  return out;
+}
+
+async function localFiles() {
+  // python -m http.server lists the folder as HTML links
+  const html = await (await fetch(LIB)).text();
+  return [...html.matchAll(/href="([^"]+\.(?:mp4|jpg|json))"/g)].map((m) => decodeURIComponent(m[1]));
+}
+
+const TYPES = { mp4: "video/mp4", jpg: "image/jpeg", json: "application/json" };
+
+document.getElementById("upload").onclick = async () => {
+  const btn = document.getElementById("upload"); btn.disabled = true;
+  try {
+    const folders = await listAll(`name='${cfg.driveFolderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents`);
+    let folder = folders[0];
+    if (!folder) {
+      folder = await api(API, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: cfg.driveFolderName, mimeType: "application/vnd.google-apps.folder" }) });
+      log("新建文件夹 " + cfg.driveFolderName);
+    }
+    const existing = Object.fromEntries((await listAll(`'${folder.id}' in parents and trashed=false`)).map((f) => [f.name, f]));
+    // catalog.json last, so the app never lists a clip whose files are still uploading
+    const names = (await localFiles()).sort((a, b) => (a === "catalog.json") - (b === "catalog.json"));
+    let up = 0, skip = 0;
+    for (const name of names) {
+      const ext = name.split(".").pop(), have = existing[name];
+      if (have && ext !== "json") { skip++; continue; }
+      const blob = await (await fetch(LIB + encodeURIComponent(name))).blob();
+      const type = TYPES[ext] || "application/octet-stream";
+      if (have) {
+        await api(`${UP}/${have.id}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": type }, body: blob });
+        log("更新 " + name);
+      } else {
+        const form = new FormData();
+        form.append("metadata", new Blob([JSON.stringify({ name, parents: [folder.id] })], { type: "application/json" }));
+        form.append("file", new Blob([blob], { type }));
+        await api(`${UP}?uploadType=multipart&fields=id`, { method: "POST", body: form });
+        log("上传 " + name + "  (" + Math.round(blob.size / 1024) + " KB)");
+      }
+      up++;
+    }
+    log(`完成 ✓  上传/更新 ${up} 个，跳过 ${skip} 个已有视频/图片。`);
+  } catch (e) { log("出错：" + e.message); }
+  btn.disabled = false;
+};
+</script>
+</body>
+</html>
