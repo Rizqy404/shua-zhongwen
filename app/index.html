@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101418">
+<title>刷中文</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="screen-feed" class="screen active">
+  <div id="feed" class="feed" aria-label="视频"></div>
+  <div id="empty" class="empty hidden"></div>
+</main>
+
+<section id="screen-saved" class="screen">
+  <header class="bar"><h1>收藏 <small id="saved-count"></small></h1>
+    <button id="review-btn" class="pill">复习</button></header>
+  <ul id="saved-list" class="saved-list"></ul>
+</section>
+
+<section id="screen-settings" class="screen">
+  <header class="bar"><h1>设置</h1></header>
+  <div class="settings">
+    <label class="row">每天学习上限（分钟）
+      <input id="set-limit" type="number" min="5" max="240" step="5"></label>
+    <label class="row">默认显示英文
+      <input id="set-en" type="checkbox"></label>
+    <label class="row">默认显示拼音
+      <input id="set-py" type="checkbox"></label>
+    <div class="row">今天已学 <b id="today-min">0</b> 分钟</div>
+    <div class="row col">
+      <div>视频来源：<b id="source-name"></b></div>
+      <button id="signin-btn" class="pill hidden">用 Google 登录（读取 Drive）</button>
+      <button id="signout-btn" class="pill ghost hidden">退出 Google</button>
+    </div>
+    <p class="note">视频保存在你自己的 Google Drive 私人文件夹里，只有登录你的账号才能播放。</p>
+  </div>
+</section>
+
+<nav class="tabs">
+  <button data-screen="feed" class="active">刷</button>
+  <button data-screen="saved">收藏</button>
+  <button data-screen="settings">设置</button>
+</nav>
+
+<div id="popup" class="popup hidden" role="dialog">
+  <div class="popup-word"><span id="pop-w"></span> <span id="pop-py"></span></div>
+  <div id="pop-g" class="popup-g"></div>
+  <div class="popup-actions">
+    <button id="pop-save" class="pill">收藏这个词</button>
+    <button id="pop-close" class="pill ghost">关闭</button>
+  </div>
+</div>
+
+<div id="limit-wall" class="wall hidden">
+  <div>
+    <h2>今天学够了 🎉</h2>
+    <p>已经学了 <b id="wall-min"></b> 分钟。去复习收藏的句子，或者明天再来。</p>
+    <button id="wall-review" class="pill">去复习</button>
+    <button id="wall-more" class="pill ghost">再学 5 分钟</button>
+  </div>
+</div>
+
+<div id="review" class="wall hidden">
+  <div class="card">
+    <div id="rv-front" class="rv-front"></div>
+    <div id="rv-back" class="rv-back hidden"></div>
+    <div class="rv-actions">
+      <button id="rv-show" class="pill">看答案</button>
+      <button id="rv-again" class="pill ghost hidden">还不会</button>
+      <button id="rv-good" class="pill hidden">记住了</button>
+    </div>
+    <button id="rv-close" class="x" aria-label="关闭">×</button>
+    <div id="rv-left" class="rv-left"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="source.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

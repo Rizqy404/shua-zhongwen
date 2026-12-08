@@ -1,0 +1,4 @@
+# Videos and subtitles live in your private Google Drive, never in the public repo.
+library/
+data/
+__pycache__/
