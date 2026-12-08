@@ -40,6 +40,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .punct { color: var(--dim); }
 .en { font-size: 16px; color: #c9d3d9; line-height: 1.4; min-height: 1.4em; transition: filter .2s; }
 .hide-en .en:not(.reveal) { filter: blur(7px); }
+.en.mt::after { content: "机翻"; font-size: 10px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 2px; }
 
 .controls { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 6px 6px 8px; border-top: 1px solid var(--line); }
 .controls button { height: 48px; font-size: 18px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }

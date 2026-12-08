@@ -57,6 +57,18 @@ def probe_duration(path):
 
 
 def id_and_title(path: Path):
+    """id, title, date, creator (None = use the folder name).
+    Douyin files are named <date>_<desc>_<aweme_id>.mp4; yt-dlp files (Instagram, TikTok)
+    are <id>.mp4 next to <id>.info.json."""
+    info = path.with_suffix(".info.json")
+    if info.exists():
+        d = json.loads(info.read_text(encoding="utf-8"))
+        text = (d.get("description") or d.get("title") or "").strip()
+        title = re.split(r"\s#|^#", text)[0].strip() or text
+        ud = d.get("upload_date") or ""
+        date = f"{ud[:4]}-{ud[4:6]}-{ud[6:8]}" if len(ud) == 8 else ""
+        title = title.splitlines()[0][:80] if title else ""
+        return d["id"], to_simp(title), date, to_simp(d.get("uploader") or d.get("channel") or "")
     m = re.search(r"_(\d{15,})$", path.stem)
     vid = m.group(1) if m else re.sub(r"\W+", "_", path.stem)[-40:]
     title = path.stem
@@ -64,7 +76,12 @@ def id_and_title(path: Path):
     title = re.sub(r"_?\d{15,}$", "", title)
     title = title.split("#")[0].replace("_", " ").strip(" .…") or title
     date = path.stem[:10] if re.match(r"\d{4}-\d{2}-\d{2}", path.stem) else ""
-    return vid, title, date
+    return vid, title, date, None
+
+
+def to_simp(text):
+    from zhconv import convert
+    return convert(text, "zh-cn")
 
 
 HAN = re.compile(r"[一-鿿]")
@@ -107,42 +124,64 @@ def main():
         vids = sorted(folder.glob("*.mp4"), reverse=True)
         if args.max:
             vids = vids[: args.max]
-        for src in vids:
-            vid, title, date = id_and_title(src)
-            out_json = LIB / f"{vid}.json"
-            if out_json.exists():
-                print(f"skip {vid} (done)")
-                continue
-            print(f"== {vid} {title[:30]}")
-            out_mp4 = LIB / f"{vid}.mp4"
-            ffmpeg("-i", str(src), "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'",
-                   "-c:v", "libx264", "-preset", "medium", "-crf", "27", "-pix_fmt", "yuv420p",
-                   "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(out_mp4))
-            ffmpeg("-i", str(out_mp4), "-ss", "00:00:01", "-frames:v", "1", "-vf", "scale=360:-2",
-                   "-q:v", "5", str(LIB / f"{vid}.jpg"))
-
-            if model is None:
-                print("   loading whisper", args.model)
-                model = whisper.load_model(args.model)
-            with tempfile.TemporaryDirectory() as td:
-                wav = Path(td) / "a.wav"
-                ffmpeg("-i", str(out_mp4), "-ac", "1", "-ar", "16000", str(wav))
-                res = model.transcribe(str(wav), language="zh", fp16=False,
-                                       initial_prompt="以下是普通话的句子，使用简体中文。")
-            segs = []
-            for s in res["segments"]:
-                zh = s["text"].strip()
-                if not HAN.search(zh):
-                    continue
-                words = words_for(zh, cedict, jieba, pinyin, Style)
-                segs.append({"s": round(s["start"], 2), "e": round(s["end"], 2), "zh": zh,
-                             "py": " ".join(w["py"] for w in words if "py" in w),
-                             "en": "", "words": words})
-            clip = annotate({"id": vid, "creator": creator, "title": title, "date": date,
-                             "duration": probe_duration(out_mp4), "segments": segs})
-            out_json.write_text(json.dumps(clip, ensure_ascii=False, indent=1), encoding="utf-8")
-            print(f"   {len(segs)} sentences")
+        for n, src in enumerate(vids, 1):
+            try:
+                model = process_one(src, creator, cedict, jieba, pinyin, Style, model, args.model)
+            except Exception as e:  # keep going; one bad file must not stop an overnight run
+                print(f"   FAILED {src.name}: {e}", flush=True)
+            if n % 10 == 0:
+                build_catalog()
     build_catalog()
+
+
+def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
+    import whisper
+    vid, title, date, who = id_and_title(src)
+    out_json = LIB / f"{vid}.json"
+    if out_json.exists() or vid in skipped():
+        return model
+    print(f"== {vid} {title[:30]}", flush=True)
+    out_mp4 = LIB / f"{vid}.mp4"
+    tmp_mp4 = LIB / f"{vid}.part.mp4"
+    ffmpeg("-i", str(src), "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'",
+           "-c:v", "libx264", "-preset", "medium", "-crf", "27", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp_mp4))
+    if model is None:
+        print("   loading whisper", model_name, flush=True)
+        model = whisper.load_model(model_name)
+    with tempfile.TemporaryDirectory() as td:
+        wav = Path(td) / "a.wav"
+        ffmpeg("-i", str(tmp_mp4), "-ac", "1", "-ar", "16000", str(wav))
+        res = model.transcribe(str(wav), language="zh", fp16=False,
+                               initial_prompt="以下是普通话的句子，使用简体中文。")
+    segs = []
+    for s in res["segments"]:
+        zh = to_simp(s["text"].strip())
+        if not HAN.search(zh):
+            continue
+        words = words_for(zh, cedict, jieba, pinyin, Style)
+        segs.append({"s": round(s["start"], 2), "e": round(s["end"], 2), "zh": zh,
+                     "py": " ".join(w["py"] for w in words if "py" in w),
+                     "en": "", "words": words})
+    if len(segs) < 3:  # music-only or near-silent: nothing to study
+        tmp_mp4.unlink()
+        with open(LIB / "_skipped.txt", "a", encoding="utf-8") as f:
+            f.write("\t".join([vid, f"{len(segs)} sentences", str(src)]) + "\n")
+        print(f"   skipped: only {len(segs)} sentences", flush=True)
+        return model
+    tmp_mp4.replace(out_mp4)
+    ffmpeg("-i", str(out_mp4), "-ss", "00:00:01", "-frames:v", "1", "-vf", "scale=360:-2",
+           "-q:v", "5", str(LIB / f"{vid}.jpg"))
+    clip = annotate({"id": vid, "creator": who or creator, "title": title, "date": date,
+                     "duration": probe_duration(out_mp4), "segments": segs})
+    out_json.write_text(json.dumps(clip, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"   {len(segs)} sentences, {clip.get('level')}", flush=True)
+    return model
+
+
+def skipped():
+    f = LIB / "_skipped.txt"
+    return {ln.split("\t")[0] for ln in f.read_text(encoding="utf-8").splitlines()} if f.exists() else set()
 
 
 def build_catalog():

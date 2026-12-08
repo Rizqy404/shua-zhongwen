@@ -37,7 +37,7 @@ document.getElementById("signin").onclick = () => {
     error_callback: (e) => log("登录窗口问题：" + (e.type || e.message || JSON.stringify(e)) + "（如果窗口被拦截，请允许弹出窗口后再点一次）"),
   });
   log("正在打开 Google 登录窗口…");
-  client.requestAccessToken({ prompt: "consent" });
+  client.requestAccessToken({ prompt: "" });  // no consent screen once access was granted
 };
 
 async function api(url, opts = {}) {
@@ -58,7 +58,8 @@ async function listAll(q) {
 async function localFiles() {
   // python -m http.server lists the folder as HTML links
   const html = await (await fetch(LIB)).text();
-  return [...html.matchAll(/href="([^"]+\.(?:mp4|jpg|json))"/g)].map((m) => decodeURIComponent(m[1]));
+  return [...html.matchAll(/href="([^"]+\.(?:mp4|jpg|json))"/g)].map((m) => decodeURIComponent(m[1]))
+    .filter((n) => !n.includes(".part."));  // still being written by process.py
 }
 
 const TYPES = { mp4: "video/mp4", jpg: "image/jpeg", json: "application/json" };

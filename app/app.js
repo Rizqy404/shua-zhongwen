@@ -79,7 +79,14 @@
     cards.length = 0;
     clips.forEach((c, i) => cards.push(makeCard(c, i)));
     const io = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) activate(e.target._card); }), { root: feed, threshold: 0.6 });
-    cards.forEach((c) => io.observe(c.el));
+    // covers only for cards near the screen, so hundreds of clips don't mean hundreds of Drive requests
+    const near = new IntersectionObserver((ents) => ents.forEach((e) => {
+      if (!e.isIntersecting) return;
+      near.unobserve(e.target);
+      const card = e.target._card;
+      src.thumbUrl(card.meta.id).then((u) => { if (!card.video.poster) card.video.poster = u; }).catch(() => {});
+    }), { root: feed, rootMargin: "200% 0px" });
+    cards.forEach((c) => { io.observe(c.el); near.observe(c.el); });
   }
 
   function showEmpty(msg, withSignIn) {
@@ -122,7 +129,6 @@
     const card = { el, meta, index, video: $("video", el), clip: null, seg: -1, loop: false, loaded: false };
     el._card = card;
     badge(card);
-    src.thumbUrl(meta.id).then((u) => { card.video.poster = u; }).catch(() => {});
 
     card.video.addEventListener("click", () => togglePlay(card));
     $(".big-play", el).addEventListener("click", () => togglePlay(card));
@@ -193,6 +199,7 @@
     $(".next", card.el).textContent = segs[i + 1] ? segs[i + 1].zh : "";
     $(".cur", card.el).innerHTML = rubyHtml(s);
     $(".en", card.el).textContent = s.en || "";
+    $(".en", card.el).classList.toggle("mt", !!(card.clip.mt && s.en));
     $(".en", card.el).classList.remove("reveal");
     setIcon($('[data-a="save"]', card.el), saved.some((x) => x.kind === "sentence" && x.zh === s.zh) ? "★" : "☆");
     card.pausedAt = -1;
