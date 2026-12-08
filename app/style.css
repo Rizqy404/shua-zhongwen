@@ -34,14 +34,16 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .en { font-size: 16px; color: #c9d3d9; line-height: 1.4; min-height: 1.4em; transition: filter .2s; }
 .hide-en .en:not(.reveal) { filter: blur(7px); }
 
-.controls { display: grid; grid-template-columns: repeat(8, 1fr); padding: 6px 6px 10px; border-top: 1px solid var(--line); }
-.controls button { height: 46px; font-size: 18px; border-radius: 10px; }
-.controls button[data-a="speed"], .controls button[data-a="py"], .controls button[data-a="en"] { font-size: 14px; font-weight: 600; }
+.controls { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 6px 6px 8px; border-top: 1px solid var(--line); }
+.controls button { height: 48px; font-size: 18px; border-radius: 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+.controls button small { font-size: 10px; color: var(--dim); margin-top: 3px; font-weight: 400; }
+.controls button.on small { color: #fff; }
+.controls button[data-a="speed"], .controls button[data-a="py"], .controls button[data-a="en"] { font-size: 15px; font-weight: 600; }
 .controls button:active { background: var(--line); }
 .controls button.on { background: var(--accent); }
 .no-py .controls [data-a="py"], .hide-en .controls [data-a="en"] { opacity: .4; text-decoration: line-through; }
 
-.rec { position: absolute; left: 12px; right: 12px; bottom: 70px; background: var(--panel); border: 1px solid var(--line);
+.rec { position: absolute; left: 12px; right: 12px; bottom: 122px; background: var(--panel); border: 1px solid var(--line);
   border-radius: 12px; padding: 10px 12px; overflow: hidden; }
 .rec-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255,90,79,.25); }
 .rec-label { position: relative; font-weight: 600; }

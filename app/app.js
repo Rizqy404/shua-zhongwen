@@ -10,7 +10,7 @@
   const today = () => new Date().toLocaleDateString("sv");
 
   // ---------- settings, usage, saved ----------
-  const settings = Object.assign({ limit: 30, en: true, py: true }, store.get("settings", {}));
+  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true }, store.get("settings", {}));
   let usage = store.get("usage", { date: today(), sec: 0, bonus: 0 });
   if (usage.date !== today()) usage = { date: today(), sec: 0, bonus: 0 };
   let saved = store.get("saved", []);
@@ -73,14 +73,18 @@
         <div class="sub next"></div>
       </div>
       <div class="controls">
-        <button data-a="prev" title="上一句">⏮</button>
-        <button data-a="loop" title="单句循环">🔁</button>
-        <button data-a="next" title="下一句">⏭</button>
-        <button data-a="speed" title="速度">1.0x</button>
-        <button data-a="py" title="拼音">拼</button>
-        <button data-a="en" title="英文">EN</button>
-        <button data-a="shadow" title="跟读">🎤</button>
-        <button data-a="save" title="收藏这句">☆</button>
+        <button data-a="prev" title="上一句">⏮<small>上句</small></button>
+        <button data-a="back2" title="后退 2 秒">↺<small>-2s</small></button>
+        <button data-a="play" title="播放/暂停">⏯<small>播放</small></button>
+        <button data-a="fwd2" title="前进 2 秒">↻<small>+2s</small></button>
+        <button data-a="next" title="下一句">⏭<small>下句</small></button>
+        <button data-a="speed" title="速度">1.0x<small>速度</small></button>
+        <button data-a="loop" title="单句循环">🔁<small>循环</small></button>
+        <button data-a="pause-each" title="每句暂停跟读">⏸<small>跟读</small></button>
+        <button data-a="shadow" title="录音对比">🎤<small>录音</small></button>
+        <button data-a="py" title="拼音">拼<small>拼音</small></button>
+        <button data-a="en" title="英文">EN<small>英文</small></button>
+        <button data-a="save" title="收藏这句">☆<small>收藏</small></button>
       </div>
       <div class="rec hidden"><div class="rec-bar"></div><span class="rec-label"></span></div>`;
     feed.appendChild(el);
@@ -158,13 +162,41 @@
     $(".cur", card.el).innerHTML = rubyHtml(s);
     $(".en", card.el).textContent = s.en || "";
     $(".en", card.el).classList.remove("reveal");
-    const saveBtn = $('[data-a="save"]', card.el);
-    saveBtn.textContent = saved.some((x) => x.kind === "sentence" && x.zh === s.zh) ? "★" : "☆";
+    setIcon($('[data-a="save"]', card.el), saved.some((x) => x.kind === "sentence" && x.zh === s.zh) ? "★" : "☆");
+    card.pausedAt = -1;
   }
+
+  // change a control's big symbol and keep its small caption
+  function setIcon(btn, text) { btn.firstChild.nodeValue = text; }
 
   function applyToggles(card) {
     card.el.classList.toggle("no-py", !settings.py);
     card.el.classList.toggle("hide-en", !settings.en);
+    card.video.playbackRate = settings.speed;
+    card.video.defaultPlaybackRate = settings.speed;
+    setIcon($('[data-a="speed"]', card.el), settings.speed.toFixed(1) + "x");
+    $('[data-a="pause-each"]', card.el).classList.toggle("on", settings.pauseEach);
+  }
+
+  // ---------- pause after each sentence, so you can say it yourself ----------
+  function pauseForShadow(card, seg) {
+    const v = card.video;
+    card.pausedAt = card.seg;
+    v.pause();
+    const rec = $(".rec", card.el), bar = $(".rec-bar", card.el), label = $(".rec-label", card.el);
+    rec.classList.remove("hidden");
+    label.textContent = settings.autoResume ? "跟着说一遍…（点 ▶ 马上继续）" : "跟着说一遍，然后点 ▶ 继续";
+    bar.style.transition = "none"; bar.style.width = "0%";
+    clearTimeout(card.resumeTimer);
+    const done = () => { rec.classList.add("hidden"); v.removeEventListener("play", done); clearTimeout(card.resumeTimer); };
+    v.addEventListener("play", done);
+    if (!settings.autoResume) return;
+    // give the learner about as long as the sentence took, plus a second
+    const ms = ((seg.e - seg.s) / settings.speed + 1) * 1000;
+    requestAnimationFrame(() => { bar.style.transition = `width ${ms}ms linear`; bar.style.width = "100%"; });
+    card.resumeTimer = setTimeout(() => {
+      if (active === card && v.paused && card.pausedAt >= 0 && !overLimit()) v.play();
+    }, ms);
   }
 
   // one animation loop drives subtitle sync, sentence looping and the daily timer
@@ -176,8 +208,15 @@
       usage.sec += dt;
       const segs = c.clip.segments;
       const t = c.video.currentTime;
-      if (c.loop && c.seg >= 0 && segs[c.seg] && t >= segs[c.seg].e) c.video.currentTime = segs[c.seg].s;
-      else { const i = segAt(c.clip, t); if (i !== c.seg && segs.length) renderSub(c, i); }
+      const cur = segs[c.seg];
+      if (c.loop && cur && t >= cur.e) c.video.currentTime = cur.s;
+      else {
+        const i = segAt(c.clip, t);
+        // the next sentence often starts exactly where this one ends, so pause on either signal
+        const ending = cur && (t >= cur.e - 0.05 || i > c.seg);
+        if (settings.pauseEach && !c.shadowing && ending && c.pausedAt !== c.seg) pauseForShadow(c, cur);
+        else if (i !== c.seg && segs.length) renderSub(c, i);
+      }
       if (overLimit()) { c.video.pause(); showWall(); }
     }
     requestAnimationFrame(tick);
@@ -187,11 +226,20 @@
   document.addEventListener("visibilitychange", () => { store.set("usage", usage); if (document.hidden && active) active.video.pause(); });
 
   // ---------- controls ----------
-  const speeds = [1, 0.75, 0.5];
+  const speeds = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
   function control(card, a, btn) {
     if (!card.clip) return;
     const segs = card.clip.segments, v = card.video;
-    if (a === "prev" || a === "next") {
+    if (a === "back2" || a === "fwd2") {
+      v.currentTime = Math.max(0, Math.min((v.duration || 0) - 0.1, v.currentTime + (a === "fwd2" ? 2 : -2)));
+      const i = segAt(card.clip, v.currentTime); if (segs.length) renderSub(card, i);
+    } else if (a === "play") {
+      togglePlay(card);
+    } else if (a === "pause-each") {
+      settings.pauseEach = !settings.pauseEach; store.set("settings", settings); cards.forEach(applyToggles);
+      if (settings.pauseEach && card.loop) { card.loop = false; $('[data-a="loop"]', card.el).classList.remove("on"); }
+      toast(settings.pauseEach ? "跟读模式：每句说完暂停" : "跟读模式：关");
+    } else if (a === "prev" || a === "next") {
       const i = Math.max(0, Math.min(segs.length - 1, card.seg + (a === "next" ? 1 : -1)));
       if (!segs[i]) return;
       v.currentTime = segs[i].s; renderSub(card, i);
@@ -201,8 +249,9 @@
       toast(card.loop ? "单句循环：开" : "单句循环：关");
       if (card.loop && segs[card.seg]) { v.currentTime = segs[card.seg].s; if (v.paused) togglePlay(card); }
     } else if (a === "speed") {
-      const n = speeds[(speeds.indexOf(v.playbackRate) + 1) % speeds.length];
-      v.playbackRate = n; btn.textContent = n.toFixed(n === 1 ? 1 : 2).replace(/0$/, "") + "x";
+      settings.speed = speeds[(speeds.indexOf(settings.speed) + 1) % speeds.length];
+      store.set("settings", settings); cards.forEach(applyToggles);
+      toast("速度 " + settings.speed.toFixed(1) + "x");
     } else if (a === "py") {
       settings.py = !settings.py; store.set("settings", settings); cards.forEach(applyToggles);
     } else if (a === "en") {
@@ -320,7 +369,7 @@
   // ---------- settings ----------
   function renderSettings() {
     $("#set-limit").value = settings.limit;
-    $("#set-en").checked = settings.en; $("#set-py").checked = settings.py;
+    $("#set-en").checked = settings.en; $("#set-py").checked = settings.py; $("#set-auto").checked = settings.autoResume;
     $("#today-min").textContent = Math.round(usage.sec / 60);
     $("#source-name").textContent = src.name;
     const isDrive = !!src.signIn;
@@ -329,7 +378,8 @@
   }
   $("#set-limit").onchange = (e) => { settings.limit = Math.max(5, +e.target.value || 30); store.set("settings", settings); };
   $("#set-en").onchange = (e) => { settings.en = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
-  $("#set-py").onchange = (e) => { settings.py = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
+  $("#set-auto").onchange = (e) => { settings.autoResume = e.target.checked; store.set("settings", settings); };
+  $("#set-py").onchange =(e) => { settings.py = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
   $("#signin-btn").onclick = () => src.signIn().then(() => { renderSettings(); showScreen("feed"); start(); }).catch((e) => toast(e.message));
   $("#signout-btn").onclick = () => { src.signOut(); renderSettings(); feed.innerHTML = ""; showEmpty("已退出。", true); };
 
