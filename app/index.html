@@ -9,6 +9,15 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="stylesheet" href="style.css">
+<script>
+  // Chrome's "Desktop site" mode lays a phone page out ~980px wide and shrinks it to fit.
+  // Undo that, so buttons and subtitles are phone-sized either way.
+  (function () {
+    var sw = screen.width, w = window.innerWidth;
+    if (window.matchMedia && matchMedia("(pointer: coarse)").matches && sw && w > sw * 1.3)
+      document.documentElement.style.zoom = (w / sw).toFixed(3);
+  })();
+</script>
 </head>
 <body>
 <main id="screen-feed" class="screen active">
@@ -89,6 +98,20 @@
     <h2>你的中文水平？</h2>
     <p>应用会优先推荐你能看懂大约 90% 的视频。以后可以在"设置"里改。</p>
     <div id="level-buttons" class="level-buttons"></div>
+  </div>
+</div>
+
+<div id="sheet" class="sheet hidden" role="dialog" aria-label="更多">
+  <div class="sheet-card">
+    <div class="sheet-grip"></div>
+    <div class="sheet-title" id="sheet-title"></div>
+    <div class="sheet-row"><span>速度</span><div class="chips" id="sheet-speed"></div></div>
+    <div class="sheet-toggles">
+      <button class="tog" data-t="py"><span class="ic">拼</span>拼音</button>
+      <button class="tog" data-t="en"><span class="ic">EN</span>英文</button>
+      <button class="tog" data-t="auto"><span class="ic">▶</span>跟读后自动继续</button>
+    </div>
+    <div class="sheet-row"><span id="sheet-watched"></span><button class="pill ghost small" id="sheet-unwatch">标记为没看过</button></div>
   </div>
 </div>
 

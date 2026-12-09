@@ -45,6 +45,21 @@
     b.className = "lvl " + (cov < 0.85 ? "hard" : cov > 0.95 ? "easy" : "good");
   }
 
+  // ---------- watched: a round ✓ on clips you've seen before, so a repeat reads as review ----------
+  const views = store.get("views", {});
+  function showWatched(card) {
+    const n = views[card.meta.id] || (seen.has(card.meta.id) ? 1 : 0), w = $(".watched", card.el);
+    w.classList.toggle("hidden", !n);
+    $("span", w).textContent = n > 1 ? "×" + n : "✓";
+    w.title = n ? `看过 ${n} 次：这是复习` : "";
+  }
+  function markWatched(card) {
+    if (card.countedView) return;
+    card.countedView = true;
+    seen.add(card.meta.id); store.set("seen", [...seen]);
+    views[card.meta.id] = (views[card.meta.id] || 0) + 1; store.set("views", views);
+  }
+
   function toast(msg) {
     const t = $("#toast");
     t.textContent = msg; t.classList.remove("hidden");
@@ -100,42 +115,61 @@
   function makeCard(meta, index) {
     const el = document.createElement("section");
     el.className = "card";
+    // short-video layout: video fills the card, study tools on a right-hand rail,
+    // subtitles + sentence controls in a bottom panel over a gradient
     el.innerHTML = `
-      <div class="vwrap"><video playsinline webkit-playsinline preload="none"></video>
-        <div class="big-play hidden">▶</div><div class="loading">加载中…</div></div>
-      <div class="meta"><span class="lvl"></span><b>${esc(meta.creator)}</b> · ${esc(meta.title)}</div>
-      <div class="subs">
-        <div class="sub prev"></div>
-        <div class="sub cur"></div>
-        <div class="en"></div>
-        <div class="sub next"></div>
+      <video playsinline webkit-playsinline preload="none"></video>
+      <div class="tap-zone"></div>
+      <div class="big-play hidden">▶</div><div class="loading">加载中…</div>
+      <div class="watched hidden" title="看过：这是复习"><span>✓</span></div>
+      <aside class="rail">
+        <button data-a="save" title="收藏这句"><span class="ic">☆</span><small>收藏</small></button>
+        <button data-a="loop" title="单句循环"><span class="ic">🔁</span><small>循环</small></button>
+        <button data-a="pause-each" title="每句暂停跟读"><span class="ic">⏸</span><small>跟读</small></button>
+        <button data-a="shadow" title="录音对比"><span class="ic">🎤</span><small>录音</small></button>
+        <button data-a="speed" title="速度"><span class="ic">1.0x</span><small>速度</small></button>
+        <button data-a="more" title="更多"><span class="ic">⋯</span><small>更多</small></button>
+      </aside>
+      <div class="panel">
+        <div class="meta"><span class="lvl"></span><b>@${esc(meta.creator)}</b> ${esc(meta.title)}</div>
+        <div class="subs">
+          <div class="sub prev"></div>
+          <div class="sub cur"></div>
+          <div class="en"></div>
+        </div>
+        <div class="transport">
+          <button data-a="prev" title="上一句"><span class="ic">⏮</span><small>上句</small></button>
+          <button data-a="back2" title="后退 2 秒"><span class="ic">↺</span><small>2秒</small></button>
+          <button data-a="play" class="play" title="播放/暂停"><span class="ic">▶</span></button>
+          <button data-a="fwd2" title="前进 2 秒"><span class="ic">↻</span><small>2秒</small></button>
+          <button data-a="next" title="下一句"><span class="ic">⏭</span><small>下句</small></button>
+        </div>
       </div>
-      <div class="controls">
-        <button data-a="prev" title="上一句">⏮<small>上句</small></button>
-        <button data-a="back2" title="后退 2 秒">↺<small>-2s</small></button>
-        <button data-a="play" title="播放/暂停">⏯<small>播放</small></button>
-        <button data-a="fwd2" title="前进 2 秒">↻<small>+2s</small></button>
-        <button data-a="next" title="下一句">⏭<small>下句</small></button>
-        <button data-a="speed" title="速度">1.0x<small>速度</small></button>
-        <button data-a="loop" title="单句循环">🔁<small>循环</small></button>
-        <button data-a="pause-each" title="每句暂停跟读">⏸<small>跟读</small></button>
-        <button data-a="shadow" title="录音对比">🎤<small>录音</small></button>
-        <button data-a="py" title="拼音">拼<small>拼音</small></button>
-        <button data-a="en" title="英文">EN<small>英文</small></button>
-        <button data-a="save" title="收藏这句">☆<small>收藏</small></button>
-      </div>
+      <div class="progress"><div class="progress-bar"></div></div>
       <div class="rec hidden"><div class="rec-bar"></div><span class="rec-label"></span></div>`;
     feed.appendChild(el);
     const card = { el, meta, index, video: $("video", el), clip: null, seg: -1, loop: false, loaded: false };
     el._card = card;
     badge(card);
+    showWatched(card);
+    // the rail sits just above the subtitle panel, whose height changes with each sentence
+    const panel = $(".panel", el);
+    new ResizeObserver(() => el.style.setProperty("--panel-h", panel.offsetHeight + "px")).observe(panel);
 
-    card.video.addEventListener("click", () => togglePlay(card));
+    $(".tap-zone", el).addEventListener("click", () => togglePlay(card));
     $(".big-play", el).addEventListener("click", () => togglePlay(card));
-    card.video.addEventListener("play", () => $(".big-play", el).classList.add("hidden"));
-    card.video.addEventListener("pause", () => $(".big-play", el).classList.remove("hidden"));
-    card.video.addEventListener("ended", () => { seen.add(meta.id); store.set("seen", [...seen]); });
-    $(".controls", el).addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) control(card, b.dataset.a, b); });
+    card.video.addEventListener("play", () => { $(".big-play", el).classList.add("hidden"); setIcon($('[data-a="play"]', el), "❚❚"); });
+    card.video.addEventListener("pause", () => { $(".big-play", el).classList.remove("hidden"); setIcon($('[data-a="play"]', el), "▶"); });
+    card.video.addEventListener("ended", () => markWatched(card));
+    el.addEventListener("click", (e) => {
+      const b = e.target.closest(".rail button, .transport button"); if (b) control(card, b.dataset.a, b);
+    });
+    $(".progress", el).addEventListener("click", (e) => {
+      const v = card.video, r = e.currentTarget.getBoundingClientRect();
+      if (!v.duration || !card.clip) return;
+      v.currentTime = v.duration * Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      if (card.clip.segments.length) renderSub(card, segAt(card.clip, v.currentTime));
+    });
     $(".cur", el).addEventListener("click", (e) => { const w = e.target.closest("[data-wi]"); if (w) wordPopup(card, +w.dataset.wi); });
     $(".en", el).addEventListener("click", () => $(".en", el).classList.toggle("reveal"));
     return card;
@@ -149,7 +183,9 @@
       card.clip = clip;
       card.video.src = url;
       card.video.preload = "auto";
-      card.video.addEventListener("canplay", () => $(".loading", card.el).classList.add("hidden"), { once: true });
+      const ready = () => $(".loading", card.el).classList.add("hidden");
+      card.video.addEventListener("canplay", ready, { once: true });
+      card.video.addEventListener("playing", ready, { once: true });
       renderSub(card, 0);
     } catch (e) {
       card.loaded = false;
@@ -162,6 +198,8 @@
     if (active === card) return;
     if (active) { active.video.pause(); active.loop = false; }
     active = card;
+    showWatched(card);          // badge reflects views before this one
+    card.countedView = false;   // this visit counts once it is mostly watched
     await loadCard(card);
     const next = cards[card.index + 1];
     if (next) loadCard(next); // preload the next clip
@@ -196,7 +234,6 @@
     card.seg = i;
     const s = segs[i];
     $(".prev", card.el).textContent = segs[i - 1] ? segs[i - 1].zh : "";
-    $(".next", card.el).textContent = segs[i + 1] ? segs[i + 1].zh : "";
     $(".cur", card.el).innerHTML = rubyHtml(s);
     $(".en", card.el).textContent = s.en || "";
     $(".en", card.el).classList.toggle("mt", !!(card.clip.mt && s.en));
@@ -206,7 +243,7 @@
   }
 
   // change a control's big symbol and keep its small caption
-  function setIcon(btn, text) { btn.firstChild.nodeValue = text; }
+  function setIcon(btn, text) { $(".ic", btn).textContent = text; }
 
   function applyToggles(card) {
     card.el.classList.toggle("no-py", !settings.py);
@@ -214,6 +251,7 @@
     card.video.playbackRate = settings.speed;
     card.video.defaultPlaybackRate = settings.speed;
     setIcon($('[data-a="speed"]', card.el), settings.speed.toFixed(1) + "x");
+    $('[data-a="speed"]', card.el).classList.toggle("on", settings.speed !== 1);
     $('[data-a="pause-each"]', card.el).classList.toggle("on", settings.pauseEach);
   }
 
@@ -247,6 +285,11 @@
       usage.sec += dt;
       const segs = c.clip.segments;
       const t = c.video.currentTime;
+      const d = c.video.duration || 0;
+      if (d) {
+        $(".progress-bar", c.el).style.width = (100 * t / d).toFixed(2) + "%";
+        if (t / d > 0.6) markWatched(c);
+      }
       const cur = segs[c.seg];
       if (c.loop && cur && t >= cur.e) c.video.currentTime = cur.s;
       else {
@@ -308,7 +351,40 @@
       else { saved.unshift({ kind: "sentence", zh: s.zh, py: s.py, en: s.en, clip: card.meta.id, s: s.s, e: s.e, box: 0, due: 0 }); toast("已收藏这句"); }
       store.set("saved", saved); renderSub(card, card.seg);
     } else if (a === "shadow") shadow(card);
+    else if (a === "more") openSheet(card);
   }
+
+  // ---------- "更多" bottom sheet: the less frequent switches ----------
+  let sheetCard = null;
+  function openSheet(card) {
+    sheetCard = card;
+    $("#sheet-title").textContent = `@${card.meta.creator}  ${card.meta.title}`;
+    renderSheet();
+    $("#sheet").classList.remove("hidden");
+  }
+  function renderSheet() {
+    const card = sheetCard; if (!card) return;
+    $("#sheet-speed").innerHTML = speeds.slice().reverse().map((x) =>
+      `<button class="chip${x === settings.speed ? " on" : ""}" data-s="${x}">${x.toFixed(1)}x</button>`).join("");
+    const on = { py: settings.py, en: settings.en, auto: settings.autoResume };
+    document.querySelectorAll("#sheet .tog").forEach((b) => b.classList.toggle("on", !!on[b.dataset.t]));
+    const n = views[card.meta.id] || (seen.has(card.meta.id) ? 1 : 0);
+    $("#sheet-watched").textContent = n ? `这个视频你看过 ${n} 次` : "还没看完过这个视频";
+    $("#sheet-unwatch").classList.toggle("hidden", !n);
+  }
+  $("#sheet").addEventListener("click", (e) => {
+    if (e.target.id === "sheet") return $("#sheet").classList.add("hidden");  // tap outside closes
+    const chip = e.target.closest(".chip"), tog = e.target.closest(".tog");
+    if (chip) settings.speed = +chip.dataset.s;
+    else if (tog) {
+      const k = { py: "py", en: "en", auto: "autoResume" }[tog.dataset.t];
+      settings[k] = !settings[k];
+    } else if (e.target.id === "sheet-unwatch" && sheetCard) {
+      seen.delete(sheetCard.meta.id); delete views[sheetCard.meta.id];
+      store.set("seen", [...seen]); store.set("views", views); showWatched(sheetCard);
+    } else return;
+    store.set("settings", settings); cards.forEach(applyToggles); renderSheet();
+  });
 
   // ---------- shadowing: hear the sentence, say it, hear yourself ----------
   async function shadow(card) {
