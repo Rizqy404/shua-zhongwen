@@ -16,25 +16,36 @@
 <p class="dim">只在电脑上用：打开 http://localhost:8780/tools/upload.html。把 library/ 里新的视频、封面和字幕传到 Drive 的 ShuaZhongwen 文件夹；已有的视频跳过，字幕和 catalog.json 会更新。</p>
 <button id="signin">① 用 Google 登录</button>
 <button id="upload" disabled>② 开始上传</button>
+<label class="dim"><input type="checkbox" id="auto"> 每 10 分钟自动上传新视频</label>
+<div id="status" class="dim" style="margin-top:10px"></div>
 <div id="log"></div>
 <script src="../app/config.js"></script>
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script>
 const cfg = window.SHUA_CONFIG, LIB = "../library/";
 const API = "https://www.googleapis.com/drive/v3/files", UP = "https://www.googleapis.com/upload/drive/v3/files";
-let token = null;
-const log = (s) => { const el = document.getElementById("log"); el.textContent += s + "\n"; el.scrollTop = 1e9; };
+const params = new URLSearchParams(location.search);
+const EVERY = 10 * 60 * 1000;
+let token = null, tokenExp = 0, running = false, timer = null;
+window.uploadState = { runs: 0, lastDone: null, lastError: null, needSignIn: true };
+const $ = (id) => document.getElementById(id);
+const log = (s) => { const el = $("log"); el.textContent += s + "\n"; el.scrollTop = 1e9; };
+const status = (s) => { $("status").textContent = s; };
+$("auto").checked = params.has("auto");
 
-document.getElementById("signin").onclick = () => {
+$("signin").onclick = () => {
   const client = google.accounts.oauth2.initTokenClient({
     client_id: cfg.googleClientId,
     scope: "https://www.googleapis.com/auth/drive",
     // upload.html?hint=you@gmail.com skips the account chooser when access was granted before
-    login_hint: new URLSearchParams(location.search).get("hint") || undefined,
+    login_hint: params.get("hint") || undefined,
     callback: (r) => {
       if (r.error) return log("登录失败：" + r.error);
-      token = r.access_token; log("已登录 ✓");
-      document.getElementById("upload").disabled = false;
+      token = r.access_token; tokenExp = Date.now() + (r.expires_in - 120) * 1000;
+      window.uploadState.needSignIn = false;
+      log("已登录 ✓  （" + new Date(tokenExp).toLocaleTimeString() + " 前有效）");
+      $("upload").disabled = false;
+      if ($("auto").checked) runUpload();
     },
     error_callback: (e) => log("登录窗口问题：" + (e.type || e.message || JSON.stringify(e)) + "（如果窗口被拦截，请允许弹出窗口后再点一次）"),
   });
@@ -51,7 +62,7 @@ async function api(url, opts = {}) {
 async function listAll(q) {
   const out = []; let pageToken = "";
   do {
-    const p = await api(`${API}?q=${encodeURIComponent(q)}&pageSize=1000&fields=nextPageToken,files(id,name,size)` + (pageToken ? "&pageToken=" + pageToken : ""));
+    const p = await api(`${API}?q=${encodeURIComponent(q)}&pageSize=1000&fields=nextPageToken,files(id,name,size,modifiedTime)` + (pageToken ? "&pageToken=" + pageToken : ""));
     out.push(...p.files); pageToken = p.nextPageToken || "";
   } while (pageToken);
   return out;
@@ -59,15 +70,28 @@ async function listAll(q) {
 
 async function localFiles() {
   // python -m http.server lists the folder as HTML links
-  const html = await (await fetch(LIB)).text();
+  const html = await (await fetch(LIB, { cache: "no-store" })).text();
   return [...html.matchAll(/href="([^"]+\.(?:mp4|jpg|json))"/g)].map((m) => decodeURIComponent(m[1]))
     .filter((n) => !n.includes(".part."));  // still being written by process.py
 }
 
+async function localMtime(name) {
+  const r = await fetch(LIB + encodeURIComponent(name), { method: "HEAD", cache: "no-store" });
+  return new Date(r.headers.get("Last-Modified") || 0).getTime();
+}
+
 const TYPES = { mp4: "video/mp4", jpg: "image/jpeg", json: "application/json" };
 
-document.getElementById("upload").onclick = async () => {
-  const btn = document.getElementById("upload"); btn.disabled = true;
+async function runUpload() {
+  if (running) return;
+  clearTimeout(timer);
+  if (!token || Date.now() > tokenExp) {
+    window.uploadState.needSignIn = true;
+    status("登录已过期：点 ① 重新登录后会继续自动上传。");
+    return;
+  }
+  running = true; $("upload").disabled = true;
+  status("上传中… " + new Date().toLocaleTimeString());
   try {
     const folders = await listAll(`name='${cfg.driveFolderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents`);
     let folder = folders[0];
@@ -77,30 +101,50 @@ document.getElementById("upload").onclick = async () => {
       log("新建文件夹 " + cfg.driveFolderName);
     }
     const existing = Object.fromEntries((await listAll(`'${folder.id}' in parents and trashed=false`)).map((f) => [f.name, f]));
+    // clips deleted in the app: their files sit in the Drive trash and their ids in _deleted.json; never re-upload them
+    const trashed = new Set((await listAll(`'${folder.id}' in parents and trashed=true`)).map((f) => f.name));
+    const deleted = new Set(existing["_deleted.json"] ? await api(`${API}/${existing["_deleted.json"].id}?alt=media`) : []);
+    window.uploadState.deleted = [...deleted];
     // catalog.json last, so the app never lists a clip whose files are still uploading
     const names = (await localFiles()).sort((a, b) => (a === "catalog.json") - (b === "catalog.json"));
-    let up = 0, skip = 0;
+    let up = 0, upd = 0, skip = 0;
     for (const name of names) {
       const ext = name.split(".").pop(), have = existing[name];
+      if (trashed.has(name) || deleted.has(name.replace(/\.(mp4|jpg|json)$/, ""))) { skip++; continue; }
       if (have && ext !== "json") { skip++; continue; }
-      const blob = await (await fetch(LIB + encodeURIComponent(name))).blob();
+      // subtitles: only when changed on the PC since the Drive copy (new translation, new catalog)
+      if (have && (await localMtime(name)) <= new Date(have.modifiedTime).getTime()) { skip++; continue; }
+      if (Date.now() > tokenExp) throw new Error("登录过期，下次登录后继续");
+      const blob = await (await fetch(LIB + encodeURIComponent(name), { cache: "no-store" })).blob();
       const type = TYPES[ext] || "application/octet-stream";
       if (have) {
         await api(`${UP}/${have.id}?uploadType=media`, { method: "PATCH", headers: { "Content-Type": type }, body: blob });
-        log("更新 " + name);
+        upd++;
       } else {
         const form = new FormData();
         form.append("metadata", new Blob([JSON.stringify({ name, parents: [folder.id] })], { type: "application/json" }));
         form.append("file", new Blob([blob], { type }));
         await api(`${UP}?uploadType=multipart&fields=id`, { method: "POST", body: form });
         log("上传 " + name + "  (" + Math.round(blob.size / 1024) + " KB)");
+        up++;
       }
-      up++;
     }
-    log(`完成 ✓  上传/更新 ${up} 个，跳过 ${skip} 个已有视频/图片。`);
-  } catch (e) { log("出错：" + e.message); }
-  btn.disabled = false;
-};
+    const msg = `${new Date().toLocaleTimeString()} 完成 ✓  新上传 ${up} 个，更新 ${upd} 个，没变的 ${skip} 个。`;
+    log(msg);
+    window.uploadState.lastDone = Date.now(); window.uploadState.lastError = null;
+  } catch (e) {
+    log("出错：" + e.message); window.uploadState.lastError = e.message;
+  }
+  window.uploadState.runs++;
+  running = false; $("upload").disabled = false;
+  if ($("auto").checked) {
+    timer = setTimeout(runUpload, EVERY);
+    status("下次自动上传：" + new Date(Date.now() + EVERY).toLocaleTimeString() + "（登录有效到 " + new Date(tokenExp).toLocaleTimeString() + "）");
+  } else status("");
+}
+
+$("upload").onclick = runUpload;
+$("auto").onchange = () => { if ($("auto").checked) runUpload(); else { clearTimeout(timer); status(""); } };
 </script>
 </body>
 </html>

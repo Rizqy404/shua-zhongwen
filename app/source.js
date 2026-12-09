@@ -3,6 +3,9 @@
   const cfg = window.SHUA_CONFIG;
   const isLocal = ["localhost", "127.0.0.1"].includes(location.hostname) || location.protocol === "file:";
   const SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+  // asked for only when you delete a clip: lets the app move files it uploaded to the Drive trash
+  const WRITE_SCOPE = SCOPE + " https://www.googleapis.com/auth/drive.file";
+  const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
   const API = "https://www.googleapis.com/drive/v3/files";
   const CACHE = "shua-videos-v1";
   const MAX_CACHED_VIDEOS = 60;
@@ -14,6 +17,8 @@
     async clip(id) { return getJson(cfg.localLibrary + id + ".json"); },
     async videoUrl(id) { return cfg.localLibrary + id + ".mp4"; },
     async thumbUrl(id) { return cfg.localLibrary + id + ".jpg"; },
+    async deletedIds() { return []; },
+    async trash() { /* files on the PC stay; the app just stops showing the clip */ },
   };
 
   async function getJson(url, opts) {
@@ -23,10 +28,10 @@
   }
 
   // ---------- Google Drive ----------
-  let token = null, tokenExp = 0, tokenClient = null, files = null, pending = null;
+  let token = null, tokenExp = 0, tokenScope = "", tokenClient = null, files = null, folderId = null, pending = null;
   try {
     const t = JSON.parse(localStorage.getItem("shua-token") || "null");
-    if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; }
+    if (t && t.exp > Date.now() + 60000) { token = t.token; tokenExp = t.exp; tokenScope = t.scope || ""; }
   } catch (e) { /* ignore */ }
 
   function gisReady() {
@@ -40,18 +45,19 @@
     });
   }
 
-  async function requestToken(prompt) {
+  async function requestToken(prompt, scope = SCOPE) {
     if (!cfg.googleClientId) throw new Error("还没填写 Google Client ID（config.js）");
     await gisReady();
     return new Promise((resolve, reject) => {
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: cfg.googleClientId,
-        scope: SCOPE,
+        scope,
         callback: (r) => {
           if (r.error) return reject(new Error(r.error));
           token = r.access_token;
           tokenExp = Date.now() + (r.expires_in - 60) * 1000;
-          localStorage.setItem("shua-token", JSON.stringify({ token, exp: tokenExp }));
+          tokenScope = r.scope || scope;
+          localStorage.setItem("shua-token", JSON.stringify({ token, exp: tokenExp, scope: tokenScope }));
           resolve(token);
         },
         error_callback: (e) => reject(new Error(e.type || "login failed")),
@@ -62,8 +68,18 @@
 
   async function authToken() {
     if (token && Date.now() < tokenExp) return token;
-    if (!pending) pending = requestToken("").finally(() => { pending = null; });
+    // once delete permission was granted, keep asking for it so a silent refresh doesn't drop it
+    if (!pending) pending = requestToken("", tokenScope.includes("drive.file") ? WRITE_SCOPE : SCOPE).finally(() => { pending = null; });
     return pending;
+  }
+  async function writeToken() {
+    if (token && Date.now() < tokenExp && tokenScope.includes("drive.file")) return token;
+    return requestToken("", WRITE_SCOPE);
+  }
+  async function driveWrite(url, opts) {
+    const r = await fetch(url, { ...opts, headers: { Authorization: "Bearer " + (await writeToken()), ...(opts.headers || {}) } });
+    if (!r.ok) throw new Error("Drive " + r.status);
+    return r.json();
   }
 
   async function driveFetch(url, asBlob) {
@@ -78,7 +94,7 @@
     const q = encodeURIComponent(`name='${cfg.driveFolderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
     const f = await driveFetch(`${API}?q=${q}&fields=files(id,name)`);
     if (!f.files.length) throw new Error(`Drive 里没有找到文件夹「${cfg.driveFolderName}」`);
-    const folder = f.files[0].id;
+    const folder = folderId = f.files[0].id;
     files = {};
     let pageToken = "";
     do {
@@ -124,6 +140,33 @@
     clip: (id) => driveFile(id + ".json", "json"),
     videoUrl: (id) => driveFile(id + ".mp4", "blob"),
     thumbUrl: (id) => driveFile(id + ".jpg", "blob"),
+    // clips deleted from any phone: the PC uploader skips these, the feed leaves them out
+    async deletedIds() {
+      const map = await fileMap();
+      return map["_deleted.json"] ? driveFetch(`${API}/${map["_deleted.json"]}?alt=media`) : [];
+    },
+    // move the clip's files to the Drive trash (Drive empties it after 30 days) and record the id
+    async trash(id) {
+      const map = await fileMap();
+      const list = await this.deletedIds().catch(() => []);
+      if (!list.includes(id)) list.push(id);
+      const body = new Blob([JSON.stringify(list)], { type: "application/json" });
+      if (map["_deleted.json"]) await driveWrite(`${UPLOAD}/${map["_deleted.json"]}?uploadType=media`, { method: "PATCH", body });
+      else {
+        const form = new FormData();
+        form.append("metadata", new Blob([JSON.stringify({ name: "_deleted.json", parents: [folderId] })], { type: "application/json" }));
+        form.append("file", body);
+        map["_deleted.json"] = (await driveWrite(`${UPLOAD}?uploadType=multipart&fields=id`, { method: "POST", body: form })).id;
+      }
+      for (const ext of ["mp4", "json", "jpg"]) {
+        const name = id + "." + ext;
+        if (!map[name]) continue;
+        await driveWrite(`${API}/${map[name]}?fields=id`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) });
+        delete map[name];
+      }
+      const cache = await caches.open(CACHE);
+      await cache.delete("/drive-cache/" + id + ".mp4"); await cache.delete("/drive-cache/" + id + ".jpg");
+    },
   };
 
   const forceDrive = new URLSearchParams(location.search).has("drive");

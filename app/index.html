@@ -31,6 +31,11 @@
   <ul id="saved-list" class="saved-list"></ul>
 </section>
 
+<section id="screen-stats" class="screen">
+  <header class="bar"><h1>统计</h1><button id="stats-export" class="pill ghost">导出</button></header>
+  <div id="stats-body" class="stats"></div>
+</section>
+
 <section id="screen-settings" class="screen">
   <header class="bar"><h1>设置</h1></header>
   <div class="settings">
@@ -46,6 +51,7 @@
     <label class="row">跟读模式：停顿后自动继续
       <input id="set-auto" type="checkbox"></label>
     <div class="row">今天已学 <b id="today-min">0</b> 分钟</div>
+    <div class="row">隐藏中的视频 <b id="hidden-count">0</b> <button id="unhide-btn" class="pill ghost small">全部恢复</button></div>
     <div class="row col">
       <div>视频来源：<b id="source-name"></b></div>
       <button id="signin-btn" class="pill hidden">用 Google 登录（读取 Drive）</button>
@@ -58,6 +64,7 @@
 <nav class="tabs">
   <button data-screen="feed" class="active">刷</button>
   <button data-screen="saved">收藏</button>
+  <button data-screen="stats">统计</button>
   <button data-screen="settings">设置</button>
 </nav>
 
@@ -105,6 +112,7 @@
   <div class="sheet-card">
     <div class="sheet-grip"></div>
     <div class="sheet-title" id="sheet-title"></div>
+    <div class="sheet-row"><span>字幕大小</span><div class="chips" id="sheet-sub"></div></div>
     <div class="sheet-row"><span>速度</span><div class="chips" id="sheet-speed"></div></div>
     <div class="sheet-toggles">
       <button class="tog" data-t="py"><span class="ic">拼</span>拼音</button>
@@ -112,6 +120,17 @@
       <button class="tog" data-t="auto"><span class="ic">▶</span>跟读后自动继续</button>
     </div>
     <div class="sheet-row"><span id="sheet-watched"></span><button class="pill ghost small" id="sheet-unwatch">标记为没看过</button></div>
+  </div>
+</div>
+
+<div id="nope" class="sheet hidden" role="dialog" aria-label="不想看">
+  <div class="sheet-card">
+    <div class="sheet-grip"></div>
+    <div class="sheet-title" id="nope-title"></div>
+    <button class="nope-opt" id="nope-hide"><span class="ic">⏳</span><span><b>隐藏 14 天</b><small>两周内不再出现，之后自动回来</small></span></button>
+    <button class="nope-opt danger" id="nope-del"><span class="ic">🗑</span><span><b>删除这个视频</b><small>以后不再出现，Drive 里也删除</small></span></button>
+    <button class="nope-opt danger strong hidden" id="nope-confirm"><span class="ic">!</span><span><b>确认删除</b><small>Drive 里移到回收站，30 天后彻底删除</small></span></button>
+    <button class="pill ghost nope-cancel" id="nope-cancel">取消</button>
   </div>
 </div>
 

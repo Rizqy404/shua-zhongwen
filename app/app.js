@@ -10,7 +10,10 @@
   const today = () => new Date().toLocaleDateString("sv");
 
   // ---------- settings, usage, saved ----------
-  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true }, store.get("settings", {}));
+  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true, subSize: 1 }, store.get("settings", {}));
+  const SUB_SIZES = [[0.8, "小"], [1, "中"], [1.2, "大"], [1.4, "特大"]];
+  const applySubSize = () => document.documentElement.style.setProperty("--sub", settings.subSize);
+  applySubSize();
   let usage = store.get("usage", { date: today(), sec: 0, bonus: 0 });
   if (usage.date !== today()) usage = { date: today(), sec: 0, bonus: 0 };
   let saved = store.get("saved", []);
@@ -45,6 +48,22 @@
     b.className = "lvl " + (cov < 0.85 ? "hard" : cov > 0.95 ? "easy" : "good");
   }
 
+  // ---------- not interested: hidden for 14 days, or deleted for good ----------
+  const HIDE_DAYS = 14;
+  const hiddenUntil = store.get("hidden", {});   // id -> time it comes back
+  const deleted = new Set(store.get("deleted", []));
+  for (const id in hiddenUntil) if (hiddenUntil[id] < Date.now()) delete hiddenUntil[id];
+  store.set("hidden", hiddenUntil);
+  const isOut = (id) => deleted.has(id) || (hiddenUntil[id] || 0) > Date.now();
+
+  // ---------- stats: what you watch, for how long, when; kept per day so it can be analysed later ----------
+  const stats = store.get("stats", { days: {}, clips: {} });
+  function statDay() {
+    const k = today();
+    return stats.days[k] || (stats.days[k] = { open: 0, watch: 0, swipes: 0, done: 0, hours: Array(24).fill(0), creators: {} });
+  }
+  const saveStats = () => store.set("stats", stats);
+
   // ---------- watched: a round ✓ on clips you've seen before, so a repeat reads as review ----------
   const views = store.get("views", {});
   function showWatched(card) {
@@ -57,6 +76,7 @@
     if (card.countedView) return;
     card.countedView = true;
     seen.add(card.meta.id); store.set("seen", [...seen]);
+    statDay().done++;
     views[card.meta.id] = (views[card.meta.id] || 0) + 1; store.set("views", views);
   }
 
@@ -74,6 +94,7 @@
     if (name !== "feed" && active) active.video.pause();
     if (name === "saved") renderSaved();
     if (name === "settings") renderSettings();
+    if (name === "stats") renderStats();
   }
 
   // ---------- feed ----------
@@ -86,10 +107,12 @@
     let cat;
     try { cat = await src.catalog(); } catch (e) { return showEmpty("读取视频目录失败：" + e.message, src.signIn); }
     $("#empty").classList.add("hidden");
-    // unseen clips first; within each group the ones closest to your level, then newest
-    const score = new Map(cat.clips.map((c) => [c.id, difficultyScore(coverage(c))]));
-    const clips = cat.clips.slice().sort((a, b) => (seen.has(a.id) - seen.has(b.id)) ||
-      (score.get(a.id) - score.get(b.id)) || (b.date > a.date ? 1 : -1));
+    // clips deleted on any phone are listed on Drive; leave them out everywhere
+    try { (await src.deletedIds()).forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]); } catch (e) { /* offline: use the local list */ }
+    // random order each time, unseen clips first; clips far from your level sink a little
+    const key = new Map(cat.clips.map((c) => [c.id, Math.random() + difficultyScore(coverage(c))]));
+    const clips = cat.clips.filter((c) => !isOut(c.id)).sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (key.get(a.id) - key.get(b.id)));
+    if (!clips.length) return showEmpty("没有可以看的视频了（都隐藏或删除了）。可以在设置里恢复隐藏的视频。");
     feed.innerHTML = "";
     cards.length = 0;
     clips.forEach((c, i) => cards.push(makeCard(c, i)));
@@ -124,8 +147,9 @@
       <div class="watched hidden" title="看过：这是复习"><span>✓</span></div>
       <aside class="rail">
         <button data-a="save" title="收藏这句"><span class="ic">☆</span><small>收藏</small></button>
-        <button data-a="pause-each" title="每句暂停跟读"><span class="ic">⏸</span><small>跟读</small></button>
+        <button data-a="pause-each" title="每句暂停跟读"><span class="ic">❚❚</span><small>跟读</small></button>
         <button data-a="speed" title="速度"><span class="ic">1.0x</span><small>速度</small></button>
+        <button data-a="nope" title="不想看：隐藏或删除"><span class="ic">⊘</span><small>不想看</small></button>
         <button data-a="more" title="更多"><span class="ic">⋯</span><small>更多</small></button>
       </aside>
       <div class="panel">
@@ -159,6 +183,9 @@
     card.video.addEventListener("play", () => { $(".big-play", el).classList.add("hidden"); setIcon($('[data-a="play"]', el), "❚❚"); });
     card.video.addEventListener("pause", () => { $(".big-play", el).classList.remove("hidden"); setIcon($('[data-a="play"]', el), "▶"); });
     card.video.addEventListener("ended", () => markWatched(card));
+    card.video.addEventListener("loadedmetadata", () => {
+      const v = card.video; el.classList.toggle("wide", v.videoWidth / v.videoHeight > 0.8);
+    });
     el.addEventListener("click", (e) => {
       const b = e.target.closest(".rail button, .transport button"); if (b) control(card, b.dataset.a, b);
     });
@@ -194,7 +221,7 @@
 
   async function activate(card) {
     if (active === card) return;
-    if (active) { active.video.pause(); active.loop = false; }
+    if (active) { active.video.pause(); active.loop = false; statDay().swipes++; }
     active = card;
     showWatched(card);          // badge reflects views before this one
     card.countedView = false;   // this visit counts once it is mostly watched
@@ -223,7 +250,7 @@
   function rubyHtml(seg) {
     return seg.words.map((w, i) => w.py
       ? `<ruby data-wi="${i}">${esc(w.w)}<rt>${esc(w.py)}</rt></ruby>`
-      : `<span class="punct">${esc(w.w)}</span>`).join("");
+      : /^[\p{P}\p{S}\s]+$/u.test(w.w) ? `<span class="punct">${esc(w.w)}</span>` : `<span class="lat">${esc(w.w)}</span>`).join("");
   }
 
   function renderSub(card, i) {
@@ -233,6 +260,10 @@
     const s = segs[i];
     $(".prev", card.el).textContent = segs[i - 1] ? segs[i - 1].zh : "";
     $(".cur", card.el).innerHTML = rubyHtml(s);
+    const n = [...s.zh].length;
+    $(".cur", card.el).dataset.len = n > 50 ? "xxl" : n > 30 ? "xl" : n > 18 ? "l" : "";
+    $(".cur", card.el).scrollTop = 0;
+    card.el.classList.toggle("long-sub", n > 18);
     $(".en", card.el).textContent = s.en || "";
     $(".en", card.el).classList.toggle("mt", !!(card.clip.mt && s.en));
     $(".en", card.el).classList.remove("reveal");
@@ -279,8 +310,14 @@
   function tick(now) {
     const dt = (now - last) / 1000; last = now;
     const c = active;
-    if (c && c.clip && !c.video.paused && document.visibilityState === "visible") {
+    const visible = document.visibilityState === "visible" && dt < 2;
+    if (visible) statDay().open += dt;  // screen time: the app is open in front of you
+    if (c && c.clip && !c.video.paused && visible) {
       usage.sec += dt;
+      const sd = statDay(), who = c.meta.creator || "?";
+      sd.watch += dt; sd.hours[new Date().getHours()] += dt;
+      sd.creators[who] = (sd.creators[who] || 0) + dt;
+      stats.clips[c.meta.id] = (stats.clips[c.meta.id] || 0) + dt;
       const segs = c.clip.segments;
       const t = c.video.currentTime;
       const d = c.video.duration || 0;
@@ -306,13 +343,14 @@
   }
   requestAnimationFrame(tick);
   function saveWords() { if (wordsDirty) { store.set("words", words); wordsDirty = false; } }
-  setInterval(() => { store.set("usage", usage); saveWords(); }, 5000);
-  window.addEventListener("pagehide", saveWords);
-  document.addEventListener("visibilitychange", () => { store.set("usage", usage); if (document.hidden && active) active.video.pause(); });
+  setInterval(() => { store.set("usage", usage); saveWords(); saveStats(); }, 5000);
+  window.addEventListener("pagehide", () => { saveWords(); saveStats(); });
+  document.addEventListener("visibilitychange", () => { store.set("usage", usage); saveStats(); if (document.hidden && active) active.video.pause(); });
 
   // ---------- controls ----------
   const speeds = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
   function control(card, a, btn) {
+    if (a === "nope") return openNope(card);
     if (!card.clip) return;
     const segs = card.clip.segments, v = card.video;
     if (a === "back2" || a === "fwd2") {
@@ -350,6 +388,7 @@
       store.set("saved", saved); renderSub(card, card.seg);
     } else if (a === "shadow") shadow(card);
     else if (a === "more") openSheet(card);
+    else if (a === "nope") openNope(card);
   }
 
   // ---------- "更多" bottom sheet: the less frequent switches ----------
@@ -364,6 +403,8 @@
     const card = sheetCard; if (!card) return;
     $("#sheet-speed").innerHTML = speeds.slice().reverse().map((x) =>
       `<button class="chip${x === settings.speed ? " on" : ""}" data-s="${x}">${x.toFixed(1)}x</button>`).join("");
+    $("#sheet-sub").innerHTML = SUB_SIZES.map(([x, n]) =>
+      `<button class="chip${x === settings.subSize ? " on" : ""}" data-z="${x}">${n}</button>`).join("");
     const on = { py: settings.py, en: settings.en, auto: settings.autoResume };
     document.querySelectorAll("#sheet .tog").forEach((b) => b.classList.toggle("on", !!on[b.dataset.t]));
     const n = views[card.meta.id] || (seen.has(card.meta.id) ? 1 : 0);
@@ -373,7 +414,8 @@
   $("#sheet").addEventListener("click", (e) => {
     if (e.target.id === "sheet") return $("#sheet").classList.add("hidden");  // tap outside closes
     const chip = e.target.closest(".chip"), tog = e.target.closest(".tog");
-    if (chip) settings.speed = +chip.dataset.s;
+    if (chip && chip.dataset.z) { settings.subSize = +chip.dataset.z; applySubSize(); }
+    else if (chip) settings.speed = +chip.dataset.s;
     else if (tog) {
       const k = { py: "py", en: "en", auto: "autoResume" }[tog.dataset.t];
       settings[k] = !settings[k];
@@ -383,6 +425,88 @@
     } else return;
     store.set("settings", settings); cards.forEach(applyToggles); renderSheet();
   });
+
+  // ---------- "不想看": hide for 14 days, or delete (also from Drive) ----------
+  let nopeCard = null;
+  function openNope(card) {
+    nopeCard = card;
+    $("#nope-title").textContent = `@${card.meta.creator}  ${card.meta.title}`;
+    $("#nope-del").classList.remove("hidden"); $("#nope-confirm").classList.add("hidden");
+    $("#nope").classList.remove("hidden");
+  }
+  function dropCard(card) {
+    const i = cards.indexOf(card);
+    const next = cards[i + 1] || cards[i - 1];
+    card.video.pause(); card.video.removeAttribute("src"); card.video.load();
+    if (active === card) active = null;
+    cards.splice(i, 1); cards.forEach((c, k) => { c.index = k; });
+    card.el.remove();
+    if (next) { next.el.scrollIntoView(); activate(next); }
+    else showEmpty("没有更多视频了。");
+  }
+  $("#nope").addEventListener("click", async (e) => {
+    const card = nopeCard, id = e.target.closest("button")?.id;
+    if (e.target.id === "nope" || id === "nope-cancel") return $("#nope").classList.add("hidden");
+    if (!card) return;
+    if (id === "nope-hide") {
+      hiddenUntil[card.meta.id] = Date.now() + HIDE_DAYS * 864e5; store.set("hidden", hiddenUntil);
+      $("#nope").classList.add("hidden"); dropCard(card); toast(`已隐藏 ${HIDE_DAYS} 天`);
+    } else if (id === "nope-del") {
+      $("#nope-del").classList.add("hidden"); $("#nope-confirm").classList.remove("hidden");
+    } else if (id === "nope-confirm") {
+      deleted.add(card.meta.id); store.set("deleted", [...deleted]);
+      $("#nope").classList.add("hidden"); dropCard(card);
+      try { await src.trash(card.meta.id); toast("已删除（Drive 里移到了回收站）"); }
+      catch (err) { toast("这台手机上不再显示；Drive 删除失败：" + err.message); }
+    }
+  });
+
+  // ---------- stats screen ----------
+  const fmtMin = (sec) => sec >= 3600 ? (sec / 3600).toFixed(1) + " 小时" : Math.round(sec / 60) + " 分钟";
+  function renderStats() {
+    saveStats();
+    const days = stats.days, d = statDay();
+    const last7 = [...Array(7)].map((_, i) => { const t = new Date(Date.now() - (6 - i) * 864e5).toLocaleDateString("sv"); return [t, days[t]]; });
+    const maxW = Math.max(60, ...last7.map(([, x]) => x ? x.watch : 0));
+    const all = Object.values(days);
+    const sum = (f) => all.reduce((a, x) => a + f(x), 0);
+    const creators = {};
+    all.forEach((x) => Object.entries(x.creators || {}).forEach(([k, v]) => { creators[k] = (creators[k] || 0) + v; }));
+    const totalC = Object.values(creators).reduce((a, b) => a + b, 0) || 1;
+    const topC = Object.entries(creators).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const hours = Array(24).fill(0); all.forEach((x) => (x.hours || []).forEach((v, h) => { hours[h] += v; }));
+    const maxH = Math.max(1, ...hours);
+    let streak = 0; for (let i = 0; ; i++) { const t = new Date(Date.now() - i * 864e5).toLocaleDateString("sv"); if ((days[t]?.watch || 0) >= 60) streak++; else if (i) break; else continue; }
+    const titles = {}; cards.forEach((c) => { titles[c.meta.id] = c.meta; });
+    const topClips = Object.entries(views).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    $("#stats-body").innerHTML = `
+      <div class="st-grid">
+        <div><b>${fmtMin(d.open)}</b><span>今天屏幕时间</span></div>
+        <div><b>${fmtMin(d.watch)}</b><span>今天看视频</span></div>
+        <div><b>${d.swipes}</b><span>今天刷了几次</span></div>
+        <div><b>${d.done}</b><span>今天看完</span></div>
+        <div><b>${streak} 天</b><span>连续学习</span></div>
+        <div><b>${fmtMin(sum((x) => x.watch))}</b><span>一共看了</span></div>
+      </div>
+      <h3>最近 7 天</h3>
+      <div class="st-bars">${last7.map(([t, x]) => `<div><i style="height:${Math.round(100 * (x ? x.watch : 0) / maxW)}%"></i>
+        <small>${x ? Math.round(x.watch / 60) : 0}′</small><em>${t.slice(5)}</em><small>${x ? x.swipes : 0} 刷</small></div>`).join("")}</div>
+      <h3>最喜欢的博主（按观看时间）</h3>
+      ${topC.length ? topC.map(([k, v]) => `<div class="st-row"><span>@${esc(k)}</span><div class="st-meter"><i style="width:${(100 * v / totalC).toFixed(1)}%"></i></div><b>${Math.round(100 * v / totalC)}%</b></div>`).join("") : `<p class="note">还没有数据，先去刷几个视频。</p>`}
+      <h3>一天中什么时候看</h3>
+      <div class="st-hours">${hours.map((v, h) => `<i title="${h}点 ${Math.round(v / 60)}分钟" style="height:${Math.max(2, Math.round(100 * v / maxH))}%"></i>`).join("")}</div>
+      <div class="st-hlabels"><span>0点</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
+      <h3>看得最多的视频</h3>
+      ${topClips.length ? topClips.map(([id, n]) => `<div class="st-row"><span>${esc(titles[id] ? "@" + titles[id].creator + " " + titles[id].title : id)}</span><b>×${n}</b></div>`).join("") : `<p class="note">还没有看完的视频。</p>`}
+      <p class="note">隐藏中 ${Object.keys(hiddenUntil).length} 个 · 已删除 ${deleted.size} 个。数据只保存在这台手机上，点"导出"可以下载 JSON 以后分析。</p>`;
+  }
+  $("#stats-export").onclick = () => {
+    saveStats();
+    const data = { exported: new Date().toISOString(), stats, views, hidden: hiddenUntil, deleted: [...deleted], saved, settings };
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }));
+    a.download = `shua-stats-${today()}.json`; a.click();
+  };
 
   // ---------- shadowing: hear the sentence, say it, hear yourself ----------
   async function shadow(card) {
@@ -498,6 +622,7 @@
     $("#set-limit").value = settings.limit;
     $("#set-en").checked = settings.en; $("#set-py").checked = settings.py; $("#set-auto").checked = settings.autoResume;
     $("#today-min").textContent = Math.round(usage.sec / 60);
+    $("#hidden-count").textContent = Object.keys(hiddenUntil).length;
     $("#source-name").textContent = src.name;
     $("#set-level").value = settings.level ?? 0;
     $("#known-count").textContent = Object.values(words).filter((s) => s.k === true || (s.k === undefined && s.x >= KNOWN_AFTER)).length
@@ -506,6 +631,10 @@
     $("#signin-btn").classList.toggle("hidden", !isDrive || !src.needsSignIn());
     $("#signout-btn").classList.toggle("hidden", !isDrive || src.needsSignIn());
   }
+  $("#unhide-btn").onclick = () => {
+    for (const id in hiddenUntil) delete hiddenUntil[id];
+    store.set("hidden", hiddenUntil); renderSettings(); toast("已恢复隐藏的视频"); restart();
+  };
   $("#set-limit").onchange = (e) => { settings.limit = Math.max(5, +e.target.value || 30); store.set("settings", settings); };
   $("#set-en").onchange = (e) => { settings.en = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
   $("#set-auto").onchange = (e) => { settings.autoResume = e.target.checked; store.set("settings", settings); };
