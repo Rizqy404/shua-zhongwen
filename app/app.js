@@ -124,9 +124,7 @@
       <div class="watched hidden" title="看过：这是复习"><span>✓</span></div>
       <aside class="rail">
         <button data-a="save" title="收藏这句"><span class="ic">☆</span><small>收藏</small></button>
-        <button data-a="loop" title="单句循环"><span class="ic">🔁</span><small>循环</small></button>
         <button data-a="pause-each" title="每句暂停跟读"><span class="ic">⏸</span><small>跟读</small></button>
-        <button data-a="shadow" title="录音对比"><span class="ic">🎤</span><small>录音</small></button>
         <button data-a="speed" title="速度"><span class="ic">1.0x</span><small>速度</small></button>
         <button data-a="more" title="更多"><span class="ic">⋯</span><small>更多</small></button>
       </aside>
@@ -324,7 +322,7 @@
       togglePlay(card);
     } else if (a === "pause-each") {
       settings.pauseEach = !settings.pauseEach; store.set("settings", settings); cards.forEach(applyToggles);
-      if (settings.pauseEach && card.loop) { card.loop = false; $('[data-a="loop"]', card.el).classList.remove("on"); }
+      if (settings.pauseEach && card.loop) { card.loop = false; $('[data-a="loop"]', card.el)?.classList.remove("on"); }
       toast(settings.pauseEach ? "跟读模式：每句说完暂停" : "跟读模式：关");
     } else if (a === "prev" || a === "next") {
       const i = Math.max(0, Math.min(segs.length - 1, card.seg + (a === "next" ? 1 : -1)));
