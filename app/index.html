@@ -115,10 +115,19 @@
     <div class="sheet-row"><span>字幕大小</span><div class="chips" id="sheet-sub"></div></div>
     <div class="sheet-row"><span>速度</span><div class="chips" id="sheet-speed"></div></div>
     <div class="sheet-toggles">
+      <button class="tog" data-t="save"><span class="ic">☆</span><span class="lb">收藏这句</span></button>
+      <button class="tog" data-t="each"><span class="ic">❚❚</span>每句暂停跟读</button>
+      <button class="tog" data-t="auto"><span class="ic">▶</span>跟读后自动继续</button>
       <button class="tog" data-t="py"><span class="ic">拼</span>拼音</button>
       <button class="tog" data-t="en"><span class="ic">EN</span>英文</button>
-      <button class="tog" data-t="auto"><span class="ic">▶</span>跟读后自动继续</button>
+      <button class="tog nope-tog" data-t="nope"><span class="ic">⊘</span>不想看</button>
     </div>
+    <div class="sheet-sec">字幕高亮</div>
+    <div class="sheet-toggles two">
+      <button class="tog" data-t="hsk"><span class="ic"><i class="hl-demo">词</i></span>HSK 4 以上的词</button>
+      <button class="tog" data-t="gram"><span class="ic"><i class="gm-demo">把</i></span>语法句型</button>
+    </div>
+    <div class="hl-legend"><span class="h4">HSK 4</span><span class="h5">HSK 5</span><span class="h6">HSK 6</span><span class="h7">HSK 7-9 / 超纲</span></div>
     <div class="sheet-row"><span id="sheet-watched"></span><button class="pill ghost small" id="sheet-unwatch">标记为没看过</button></div>
   </div>
 </div>

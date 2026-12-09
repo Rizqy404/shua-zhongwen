@@ -10,7 +10,7 @@
   const today = () => new Date().toLocaleDateString("sv");
 
   // ---------- settings, usage, saved ----------
-  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true, subSize: 1 }, store.get("settings", {}));
+  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true, subSize: 1, hiHsk: true, hiGram: true }, store.get("settings", {}));
   const SUB_SIZES = [[0.8, "小"], [1, "中"], [1.2, "大"], [1.4, "特大"]];
   const applySubSize = () => document.documentElement.style.setProperty("--sub", settings.subSize);
   applySubSize();
@@ -46,6 +46,58 @@
     const cov = coverage(card.meta), b = $(".lvl", card.el);
     b.textContent = `${levelName(card.meta.level || 0)} · 认识 ${Math.round(cov * 100)}%`;
     b.className = "lvl " + (cov < 0.85 ? "hard" : cov > 0.95 ? "easy" : "good");
+  }
+
+  // ---------- grammar patterns: [pattern in the sentence, marker words to colour, name, meaning] ----------
+  const GRAMMAR = [
+    [/虽然.*(但是|但|可是|却)/, ["虽然", "但是", "但", "可是", "却"], "虽然…但是…", "although … (still) …"],
+    [/因为.*所以/, ["因为", "所以"], "因为…所以…", "because … so …"],
+    [/不但.*(而且|还|也)/, ["不但", "而且"], "不但…而且…", "not only … but also …"],
+    [/不仅.*(而且|还|也)/, ["不仅", "而且"], "不仅…而且…", "not only … but also …"],
+    [/(如果|要是|假如).*就/, ["如果", "要是", "假如", "就"], "如果…就…", "if … then …"],
+    [/只要.*就/, ["只要", "就"], "只要…就…", "as long as … then …"],
+    [/只有.*才/, ["只有", "才"], "只有…才…", "only if … (then) …"],
+    [/(无论|不管).*(都|也)/, ["无论", "不管", "都"], "无论/不管…都…", "no matter … always …"],
+    [/即使.*也/, ["即使", "也"], "即使…也…", "even if … still …"],
+    [/哪怕.*也/, ["哪怕", "也"], "哪怕…也…", "even if … still …"],
+    [/除了.*(以外|之外)?.*(都|也|还)/, ["除了", "以外", "之外"], "除了…以外…", "apart from …"],
+    [/一边.*一边/, ["一边"], "一边…一边…", "doing two things at once"],
+    [/越来越/, ["越来越"], "越来越…", "more and more …"],
+    [/越.*越/, ["越"], "越…越…", "the more … the more …"],
+    [/一.{1,6}就/, ["一", "就"], "一…就…", "as soon as …"],
+    [/不是.*而是/, ["不是", "而是"], "不是…而是…", "not … but rather …"],
+    [/与其.*不如/, ["与其", "不如"], "与其…不如…", "rather than … better to …"],
+    [/宁可.*也/, ["宁可", "宁愿"], "宁可…也…", "would rather … than …"],
+    [/既.*又/, ["既", "又"], "既…又…", "both … and …"],
+    [/又.*又/, ["又"], "又…又…", "both … and …"],
+    [/连.*(都|也)/, ["连"], "连…都/也…", "even …"],
+    [/先.*(再|然后)/, ["先", "再", "然后"], "先…再/然后…", "first … then …"],
+    [/(快要|就要|快).*了/, ["快要", "就要"], "快要…了", "about to …"],
+    [/是.{1,12}的/, [], "是…的", "stresses when/where/how something happened"],
+    [/把/, ["把"], "把 字句", "把 + object + verb: doing something to the object"],
+    [/被/, ["被"], "被 字句", "passive: … is (done) by …"],
+    [/比/, ["比"], "比 比较句", "A 比 B + adjective: A is more … than B"],
+    [/(跟|和|像).*一样/, ["一样"], "跟…一样", "the same as …"],
+    [/得/, ["得"], "V + 得 + 程度", "how well/much an action is done"],
+    [/过/, ["过"], "V + 过", "have done before (experience)"],
+    [/正在|在.{0,4}呢/, ["正在"], "正在…（呢）", "in the middle of doing"],
+    [/对.*来说/, ["来说"], "对…来说", "as far as … is concerned"],
+    [/为了/, ["为了"], "为了…", "in order to …"],
+    [/甚至/, ["甚至"], "甚至", "even; so far as to"],
+    [/难道/, ["难道"], "难道…吗", "rhetorical: surely not …?"],
+    [/(其实|原来|竟然|居然|终于|差点儿|差点)/, ["其实", "原来", "竟然", "居然", "终于", "差点儿", "差点"], "语气副词", "attitude adverb: actually / it turns out / unexpectedly / finally / almost"],
+  ];
+  function grammarOf(seg) {
+    const hits = [], marks = new Set();
+    for (const [re, keys, name, en] of GRAMMAR) {
+      if (!re.test(seg.zh)) continue;
+      const mine = [];
+      seg.words.forEach((w, i) => { if (keys.some((k) => k.length === 1 ? w.w === k : w.w.includes(k))) mine.push(i); });
+      if (keys.length && !mine.length) continue;  // e.g. 得 inside 觉得 is not the V得 pattern
+      hits.push([name, en]); mine.forEach((i) => marks.add(i));
+      if (hits.length >= 3) break;
+    }
+    return { hits, marks };
   }
 
   // ---------- not interested: hidden for 14 days, or deleted for good ----------
@@ -146,17 +198,14 @@
       <div class="big-play hidden">▶</div><div class="loading">加载中…</div>
       <div class="watched hidden" title="看过：这是复习"><span>✓</span></div>
       <aside class="rail">
-        <button data-a="save" title="收藏这句"><span class="ic">☆</span><small>收藏</small></button>
-        <button data-a="pause-each" title="每句暂停跟读"><span class="ic">❚❚</span><small>跟读</small></button>
-        <button data-a="speed" title="速度"><span class="ic">1.0x</span><small>速度</small></button>
-        <button data-a="nope" title="不想看：隐藏或删除"><span class="ic">⊘</span><small>不想看</small></button>
-        <button data-a="more" title="更多"><span class="ic">⋯</span><small>更多</small></button>
+        <button data-a="more" title="更多：收藏、跟读、速度、字幕、高亮、不想看"><span class="ic">⋯</span><small>更多</small></button>
       </aside>
       <div class="panel">
         <div class="meta"><span class="lvl"></span><b>@${esc(meta.creator)}</b> ${esc(meta.title)}</div>
         <div class="subs">
           <div class="sub prev"></div>
           <div class="sub cur"></div>
+          <div class="gram hidden"></div>
           <div class="en"></div>
         </div>
         <div class="transport">
@@ -247,9 +296,9 @@
     return 0;
   }
 
-  function rubyHtml(seg) {
+  function rubyHtml(seg, marks) {
     return seg.words.map((w, i) => w.py
-      ? `<ruby data-wi="${i}">${esc(w.w)}<rt>${esc(w.py)}</rt></ruby>`
+      ? `<ruby data-wi="${i}" class="${w.h >= 4 ? "h" + Math.min(w.h, 7) : ""}${marks.has(i) ? " gm" : ""}">${esc(w.w)}<rt>${esc(w.py)}</rt></ruby>`
       : /^[\p{P}\p{S}\s]+$/u.test(w.w) ? `<span class="punct">${esc(w.w)}</span>` : `<span class="lat">${esc(w.w)}</span>`).join("");
   }
 
@@ -259,7 +308,10 @@
     card.seg = i;
     const s = segs[i];
     $(".prev", card.el).textContent = segs[i - 1] ? segs[i - 1].zh : "";
-    $(".cur", card.el).innerHTML = rubyHtml(s);
+    const g = grammarOf(s);
+    $(".cur", card.el).innerHTML = rubyHtml(s, g.marks);
+    $(".gram", card.el).innerHTML = g.hits.map(([n, en]) => `<span><b>${esc(n)}</b> ${esc(en)}</span>`).join("");
+    $(".gram", card.el).classList.toggle("hidden", !g.hits.length);
     const n = [...s.zh].length;
     $(".cur", card.el).dataset.len = n > 50 ? "xxl" : n > 30 ? "xl" : n > 18 ? "l" : "";
     $(".cur", card.el).scrollTop = 0;
@@ -267,7 +319,6 @@
     $(".en", card.el).textContent = s.en || "";
     $(".en", card.el).classList.toggle("mt", !!(card.clip.mt && s.en));
     $(".en", card.el).classList.remove("reveal");
-    setIcon($('[data-a="save"]', card.el), saved.some((x) => x.kind === "sentence" && x.zh === s.zh) ? "★" : "☆");
     card.pausedAt = -1;
   }
 
@@ -279,9 +330,8 @@
     card.el.classList.toggle("hide-en", !settings.en);
     card.video.playbackRate = settings.speed;
     card.video.defaultPlaybackRate = settings.speed;
-    setIcon($('[data-a="speed"]', card.el), settings.speed.toFixed(1) + "x");
-    $('[data-a="speed"]', card.el).classList.toggle("on", settings.speed !== 1);
-    $('[data-a="pause-each"]', card.el).classList.toggle("on", settings.pauseEach);
+    card.el.classList.toggle("hi-hsk", settings.hiHsk);
+    card.el.classList.toggle("hi-gram", settings.hiGram);
   }
 
   // ---------- pause after each sentence, so you can say it yourself ----------
@@ -385,7 +435,7 @@
       const k = saved.findIndex((x) => x.kind === "sentence" && x.zh === s.zh);
       if (k >= 0) { saved.splice(k, 1); toast("已取消收藏"); }
       else { saved.unshift({ kind: "sentence", zh: s.zh, py: s.py, en: s.en, clip: card.meta.id, s: s.s, e: s.e, box: 0, due: 0 }); toast("已收藏这句"); }
-      store.set("saved", saved); renderSub(card, card.seg);
+      store.set("saved", saved); renderSub(card, card.seg); renderSheet();
     } else if (a === "shadow") shadow(card);
     else if (a === "more") openSheet(card);
     else if (a === "nope") openNope(card);
@@ -405,7 +455,11 @@
       `<button class="chip${x === settings.speed ? " on" : ""}" data-s="${x}">${x.toFixed(1)}x</button>`).join("");
     $("#sheet-sub").innerHTML = SUB_SIZES.map(([x, n]) =>
       `<button class="chip${x === settings.subSize ? " on" : ""}" data-z="${x}">${n}</button>`).join("");
-    const on = { py: settings.py, en: settings.en, auto: settings.autoResume };
+    const s = card.clip && card.clip.segments[card.seg];
+    const isSaved = !!s && saved.some((x) => x.kind === "sentence" && x.zh === s.zh);
+    $('#sheet .tog[data-t="save"] .ic').textContent = isSaved ? "★" : "☆";
+    $('#sheet .tog[data-t="save"] .lb').textContent = isSaved ? "已收藏" : "收藏这句";
+    const on = { py: settings.py, en: settings.en, auto: settings.autoResume, each: settings.pauseEach, save: isSaved, hsk: settings.hiHsk, gram: settings.hiGram };
     document.querySelectorAll("#sheet .tog").forEach((b) => b.classList.toggle("on", !!on[b.dataset.t]));
     const n = views[card.meta.id] || (seen.has(card.meta.id) ? 1 : 0);
     $("#sheet-watched").textContent = n ? `这个视频你看过 ${n} 次` : "还没看完过这个视频";
@@ -417,7 +471,10 @@
     if (chip && chip.dataset.z) { settings.subSize = +chip.dataset.z; applySubSize(); }
     else if (chip) settings.speed = +chip.dataset.s;
     else if (tog) {
-      const k = { py: "py", en: "en", auto: "autoResume" }[tog.dataset.t];
+      const t = tog.dataset.t;
+      if (t === "nope") { $("#sheet").classList.add("hidden"); return openNope(sheetCard); }
+      if (t === "save" || t === "each") { control(sheetCard, t === "save" ? "save" : "pause-each"); return renderSheet(); }
+      const k = { py: "py", en: "en", auto: "autoResume", hsk: "hiHsk", gram: "hiGram" }[t];
       settings[k] = !settings[k];
     } else if (e.target.id === "sheet-unwatch" && sheetCard) {
       seen.delete(sheetCard.meta.id); delete views[sheetCard.meta.id];

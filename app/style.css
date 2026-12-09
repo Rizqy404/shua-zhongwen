@@ -186,3 +186,27 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   padding: 8px 16px; border-radius: 999px; z-index: 30; font-size: 14px; }
 
 @media (min-width: 700px) and (hover: hover) and (pointer: fine) { body { max-width: 480px; margin: 0 auto; } .screen, .tabs { left: 50%; right: auto; width: 480px; transform: translateX(-50%); } }
+
+/* sheet sections */
+.sheet-sec { font-size: 13px; color: var(--dim); margin: 8px 0 2px; }
+.sheet-toggles.two { grid-template-columns: repeat(2, 1fr); }
+.sheet-toggles .tog.on .ic { background: var(--accent); }
+.nope-tog .ic { color: #ff8a80; }
+.sheet-card { max-height: 88vh; overflow-y: auto; }
+.hl-legend { display: flex; gap: 12px; justify-content: center; font-size: 12px; font-weight: 700; padding: 4px 0 6px; }
+
+/* highlight: HSK 4+ words, coloured by level */
+.hl-legend .h4, .hi-hsk .sub.cur ruby.h4 { color: #ffd166; }
+.hl-legend .h5, .hi-hsk .sub.cur ruby.h5 { color: #ffa45c; }
+.hl-legend .h6, .hi-hsk .sub.cur ruby.h6 { color: #ff7aa8; }
+.hl-legend .h7, .hi-hsk .sub.cur ruby.h7 { color: #c39bff; }
+.hl-demo { font-style: normal; color: #ffa45c; }
+/* highlight: grammar markers, underlined, with the pattern named under the sentence */
+.hi-gram .sub.cur ruby.gm { text-decoration: underline 3px #3ee0c8; text-underline-offset: 6px; }
+.gm-demo { font-style: normal; text-decoration: underline 3px #3ee0c8; text-underline-offset: 4px; }
+.gram { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 4px; }
+.gram span { font-size: 12px; color: #bdeee6; background: rgba(62,224,200,.14); border: 1px solid rgba(62,224,200,.35); border-radius: 8px; padding: 2px 7px; }
+.gram b { color: #3ee0c8; }
+.card:not(.hi-gram) .gram { display: none; }
+.tog.on .hl-demo { color: #fff1b8; }
+.tog.on .gm-demo { text-decoration-color: #fff; }
