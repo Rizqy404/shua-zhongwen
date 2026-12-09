@@ -66,8 +66,32 @@
     });
   }
 
+  // Google gives a page-only app 1-hour passes and no refresh token. After the first sign-in we never
+  // show a login screen again: an expired pass is renewed on your next tap (Google needs a tap to open
+  // its window), and meanwhile cached subtitles and videos keep playing.
+  const tokenValid = () => !!token && Date.now() < tokenExp;
+  const signedBefore = () => !!localStorage.getItem("shua-token");
+  let waiters = [];
+  function renewNow() {
+    if (pending) return pending;
+    pending = requestToken("", tokenScope.includes("drive.file") ? WRITE_SCOPE : SCOPE)
+      .then((t) => { waiters.forEach((w) => w.res(t)); waiters = []; window.dispatchEvent(new Event("shua-renewed")); return t; })
+      .catch((e) => { waiters.forEach((w) => w.rej(e)); waiters = []; throw e; })
+      .finally(() => { pending = null; });
+    return pending;
+  }
+  // renew a little before it runs out, so playback never stalls on a new clip
+  document.addEventListener("pointerdown", () => {
+    if (signedBefore() && Date.now() > tokenExp - 5 * 60000) renewNow().catch(() => {});
+  }, true);
+
   async function authToken() {
-    if (token && Date.now() < tokenExp) return token;
+    if (tokenValid()) return token;
+    if (pending) return pending;
+    if (signedBefore()) {
+      window.dispatchEvent(new Event("shua-need-tap"));
+      return new Promise((res, rej) => waiters.push({ res, rej }));
+    }
     // once delete permission was granted, keep asking for it so a silent refresh doesn't drop it
     if (!pending) pending = requestToken("", tokenScope.includes("drive.file") ? WRITE_SCOPE : SCOPE).finally(() => { pending = null; });
     return pending;
@@ -108,15 +132,26 @@
   }
 
   async function driveFile(name, kind) {
-    const map = await fileMap();
-    if (!map[name]) throw new Error("Drive 缺少文件 " + name);
-    const url = `${API}/${map[name]}?alt=media`;
-    if (kind === "json") return driveFetch(url);
-    // videos and thumbnails: keep a copy on the phone so replays and offline viewing are instant
     const cache = await caches.open(CACHE);
     const key = "/drive-cache/" + name;
     let hit = await cache.match(key);
+    if (kind === "json") {
+      // subtitles and the clip list: fresh from Drive while the pass is valid (new translations arrive
+      // that way), otherwise the copy on the phone, so the app opens without waiting for a sign-in
+      if (hit && !tokenValid()) return hit.json();
+      try {
+        const map = await fileMap();
+        if (!map[name]) throw new Error("Drive 缺少文件 " + name);
+        const j = await driveFetch(`${API}/${map[name]}?alt=media`);
+        await cache.put(key, new Response(JSON.stringify(j), { headers: { "Content-Type": "application/json" } }));
+        return j;
+      } catch (e) { if (hit) return hit.json(); throw e; }
+    }
+    // videos and thumbnails: keep a copy on the phone so replays and offline viewing are instant
     if (!hit) {
+      const map = await fileMap();
+      if (!map[name]) throw new Error("Drive 缺少文件 " + name);
+      const url = `${API}/${map[name]}?alt=media`;
       const blob = await driveFetch(url, true);
       await cache.put(key, new Response(blob, { headers: { "Content-Type": blob.type || "video/mp4" } }));
       if (name.endsWith(".mp4")) {
@@ -130,7 +165,8 @@
 
   const drive = {
     name: "Google Drive",
-    needsSignIn: () => !token || Date.now() >= tokenExp,
+    needsSignIn: () => !tokenValid() && !signedBefore(),   // only the very first time
+    renew: () => renewNow(),
     signIn: () => requestToken("consent"),
     signOut() {
       if (token && window.google) google.accounts.oauth2.revoke(token, () => {});
@@ -142,8 +178,7 @@
     thumbUrl: (id) => driveFile(id + ".jpg", "blob"),
     // clips deleted from any phone: the PC uploader skips these, the feed leaves them out
     async deletedIds() {
-      const map = await fileMap();
-      return map["_deleted.json"] ? driveFetch(`${API}/${map["_deleted.json"]}?alt=media`) : [];
+      try { return await driveFile("_deleted.json", "json"); } catch (e) { return []; }
     },
     // move the clip's files to the Drive trash (Drive empties it after 30 days) and record the id
     async trash(id) {

@@ -160,7 +160,10 @@
     try { cat = await src.catalog(); } catch (e) { return showEmpty("读取视频目录失败：" + e.message, src.signIn); }
     $("#empty").classList.add("hidden");
     // clips deleted on any phone are listed on Drive; leave them out everywhere
-    try { (await src.deletedIds()).forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]); } catch (e) { /* offline: use the local list */ }
+    try {
+      const ids = await Promise.race([src.deletedIds(), new Promise((r) => setTimeout(() => r([]), 2500))]);
+      ids.forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]);
+    } catch (e) { /* offline: use the local list */ }
     // random order each time, unseen clips first; clips far from your level sink a little
     const key = new Map(cat.clips.map((c) => [c.id, Math.random() + difficultyScore(coverage(c))]));
     const clips = cat.clips.filter((c) => !isOut(c.id)).sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (key.get(a.id) - key.get(b.id)));
@@ -178,6 +181,17 @@
     }), { root: feed, rootMargin: "200% 0px" });
     cards.forEach((c) => { io.observe(c.el); near.observe(c.el); });
   }
+
+  // the 1-hour Google pass ran out: the next tap renews it (no account picker), then loading continues
+  window.addEventListener("shua-need-tap", () => {
+    clearTimeout(window.tapHintT);
+    window.tapHintT = setTimeout(() => toast("点一下屏幕继续加载新视频"), 300);
+    document.querySelectorAll(".loading").forEach((l) => { if (!l.classList.contains("hidden")) l.textContent = "点一下屏幕继续加载"; });
+  });
+  window.addEventListener("shua-renewed", () => {
+    document.querySelectorAll(".loading").forEach((l) => { if (l.textContent.startsWith("点一下")) l.textContent = "加载中…"; });
+    if (!cards.length) start();
+  });
 
   function showEmpty(msg, withSignIn) {
     const el = $("#empty");
