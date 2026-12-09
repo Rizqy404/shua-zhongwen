@@ -35,43 +35,62 @@ class LLM:
         self.tok = AutoTokenizer.from_pretrained(hub.get(Path(model_dir).name, model_dir))
         self.gen = ctranslate2.Generator(model_dir, device="cpu", compute_type="int8")
 
-    def chat(self, user, max_new=400):
-        text = self.tok.apply_chat_template([{"role": "system", "content": SYSTEM},
-                                             {"role": "user", "content": user}],
-                                            tokenize=False, add_generation_prompt=True)
-        toks = self.tok.convert_ids_to_tokens(self.tok.encode(text))
-        r = self.gen.generate_batch([toks], max_length=max_new, sampling_topk=1,
-                                    repetition_penalty=1.05, include_prompt_in_result=False,
-                                    end_token=["<|im_end|>", "<|endoftext|>"])
-        return self.tok.decode(r[0].sequences_ids[0], skip_special_tokens=True)
+    def chat_batch(self, users, max_new=400, batch=8):
+        """Greedy decoding, several prompts at once (much better CPU throughput than one by one)."""
+        out = []
+        for i in range(0, len(users), batch):
+            toks = []
+            for u in users[i:i + batch]:
+                text = self.tok.apply_chat_template([{"role": "system", "content": SYSTEM},
+                                                     {"role": "user", "content": u}],
+                                                    tokenize=False, add_generation_prompt=True)
+                toks.append(self.tok.convert_ids_to_tokens(self.tok.encode(text)))
+            r = self.gen.generate_batch(toks, max_length=max_new, sampling_topk=1, max_batch_size=batch,
+                                        repetition_penalty=1.05, include_prompt_in_result=False,
+                                        end_token=["<|im_end|>", "<|endoftext|>"])
+            out += [self.tok.decode(x.sequences_ids[0], skip_special_tokens=True) for x in r]
+        return out
 
 
 LINE = re.compile(r"^\s*(\d+)[.)、:：]\s*(?:[A-Z][a-z]+(?: [A-Z][a-z]+)?:\s+)?(.+?)\s*$")
 
 
+def parse(reply, n):
+    got = {}
+    for ln in reply.splitlines():
+        m = LINE.match(ln)
+        if m and 1 <= int(m.group(1)) <= n:
+            got.setdefault(int(m.group(1)), m.group(2))
+    return got
+
+
 def translate_lines(llm, lines, title):
-    out = [""] * len(lines)
-    for start in range(0, len(lines), CHUNK):
+    starts = list(range(0, len(lines), CHUNK))
+    prompts = []
+    for start in starts:  # context is the Chinese before each chunk, so chunks are independent
         part = lines[start:start + CHUNK]
         ctx = lines[max(0, start - 4):start]
         prompt = f"Video title: {title}\n"
         if ctx:
             prompt += "Previous lines (context only, do not translate):\n" + "\n".join(ctx) + "\n"
         prompt += "Translate these lines:\n" + "\n".join(f"{i + 1}. {z}" for i, z in enumerate(part))
-        got = {}
-        for attempt in range(2):
-            for ln in llm.chat(prompt).splitlines():
-                m = LINE.match(ln)
-                if m and 1 <= int(m.group(1)) <= len(part):
-                    got.setdefault(int(m.group(1)), m.group(2))
-            if len(got) == len(part):
-                break
-        for i in range(len(part)):  # lines the chunk missed: translate one by one
-            if i + 1 not in got:
-                single = llm.chat(f"Video title: {title}\nTranslate these lines:\n1. {part[i]}")
-                m = LINE.match(single.strip().splitlines()[0] if single.strip() else "")
-                got[i + 1] = m.group(2) if m else single.strip().splitlines()[0] if single.strip() else ""
-            out[start + i] = got[i + 1]
+        prompts.append(prompt)
+    out = [""] * len(lines)
+    missing = []
+    for start, reply in zip(starts, llm.chat_batch(prompts)):
+        part = lines[start:start + CHUNK]
+        got = parse(reply, len(part))
+        for i in range(len(part)):
+            if i + 1 in got:
+                out[start + i] = got[i + 1]
+            else:
+                missing.append(start + i)
+    if missing:  # lines a chunk dropped: one line per prompt
+        replies = llm.chat_batch([f"Video title: {title}\nTranslate these lines:\n1. {lines[k]}" for k in missing],
+                                 max_new=120)
+        for k, reply in zip(missing, replies):
+            got = parse(reply, 1)
+            out[k] = got.get(1) or (reply.strip().splitlines() or [""])[0]
     return out
 
 

@@ -111,7 +111,6 @@ def main():
     args = ap.parse_args()
 
     import jieba
-    import whisper
     from pypinyin import pinyin, Style
     jieba.setLogLevel(60)
 
@@ -135,7 +134,6 @@ def main():
 
 
 def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
-    import whisper
     vid, title, date, who = id_and_title(src)
     out_json = LIB / f"{vid}.json"
     if out_json.exists() or vid in skipped():
@@ -148,12 +146,11 @@ def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp_mp4))
     if model is None:
         print("   loading whisper", model_name, flush=True)
-        model = whisper.load_model(model_name)
+        model = load_model(model_name)
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "a.wav"
         ffmpeg("-i", str(tmp_mp4), "-ac", "1", "-ar", "16000", str(wav))
-        res = model.transcribe(str(wav), language="zh", fp16=False,
-                               initial_prompt="以下是普通话的句子，使用简体中文。")
+        res = transcribe(model, wav)
     segs = []
     for s in res["segments"]:
         zh = to_simp(s["text"].strip())
@@ -177,6 +174,33 @@ def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
     out_json.write_text(json.dumps(clip, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"   {len(segs)} sentences, {clip.get('level')}", flush=True)
     return model
+
+
+PROMPT = "以下是普通话的句子，使用简体中文。"
+
+
+def load_model(name):
+    """faster-whisper (CTranslate2, int8) when installed: same Whisper model, ~2-3x faster on CPU.
+    Falls back to openai-whisper."""
+    try:
+        import types
+        sys.modules.setdefault("av", types.ModuleType("av"))  # only its decode_audio needs PyAV; we pass arrays
+        from faster_whisper import WhisperModel
+        return WhisperModel(name, device="cpu", compute_type="int8", cpu_threads=12)
+    except ImportError:
+        import whisper
+        return whisper.load_model(name)
+
+
+def transcribe(model, wav):
+    if hasattr(model, "supported_languages"):  # faster-whisper
+        import numpy as np
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(wav), "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+                             capture_output=True, check=True).stdout
+        audio = np.frombuffer(raw, np.int16).astype(np.float32) / 32768
+        segs, _ = model.transcribe(audio, language="zh", initial_prompt=PROMPT, vad_filter=False)
+        return {"segments": [{"text": x.text, "start": x.start, "end": x.end} for x in segs]}
+    return model.transcribe(str(wav), language="zh", fp16=False, initial_prompt=PROMPT)
 
 
 def skipped():
