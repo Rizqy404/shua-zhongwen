@@ -78,3 +78,18 @@ $env:PYTHONUTF8=1; python tools\process.py "$HOME\Downloads\抖音视频下载\<
 - 这些记录只存在手机浏览器里（localStorage），换手机或清除浏览器数据会丢失。
 
 在电脑上预览：`python -m http.server 8780 --directory D:\Commercial\shua-zhongwen`，打开 <http://localhost:8780/app/>（这时直接读本地 library，不用登录）。
+
+## 安卓 App（APK）
+
+`android/` 是用 Bubblewrap 生成的 Trusted Web Activity：App 里其实是 Chrome 打开网站，所以 Google 登录照常可用，网站更新后 App 不用重新安装。
+网站根目录的 `https://rizqy404.github.io/.well-known/assetlinks.json`（仓库 Rizqy404.github.io）证明 App 和网站是同一个主人，这样 App 打开时没有地址栏。
+
+重新打包（只有改 App 名字、图标、版本号时才需要）：
+
+```powershell
+$env:JAVA_HOME="D:\tools\jdk-17.0.21.1+2"; $env:ANDROID_HOME="D:\tools\android-sdk"; $env:GRADLE_USER_HOME="D:\tools\gradle-home"
+cd D:\Commercial\shua-zhongwen\android; .\gradlew.bat assembleRelease
+# 然后用 build-tools\35.0.0 的 zipalign 和 apksigner，配 data\android.keystore 签名（密码在 data\android-keystore.txt）
+```
+
+签名钥匙 `data/android.keystore` 不在 git 里。丢了它就不能给已安装的 App 出更新，只能卸载重装。
