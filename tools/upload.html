@@ -29,6 +29,8 @@ document.getElementById("signin").onclick = () => {
   const client = google.accounts.oauth2.initTokenClient({
     client_id: cfg.googleClientId,
     scope: "https://www.googleapis.com/auth/drive",
+    // upload.html?hint=you@gmail.com skips the account chooser when access was granted before
+    login_hint: new URLSearchParams(location.search).get("hint") || undefined,
     callback: (r) => {
       if (r.error) return log("登录失败：" + r.error);
       token = r.access_token; log("已登录 ✓");
