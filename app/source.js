@@ -239,7 +239,8 @@
     } catch (e) { if (!sharedFiles) throw e; }
     return sharedFiles;
   }
-  const linkUrl = (id) => `https://drive.usercontent.google.com/download?id=${id}&export=download`;
+  // public share links are blocked inside other websites; the Drive API with a key (locked to this site) is not
+  const linkUrl = (id) => `${API}/${id}?alt=media&key=${cfg.apiKey}`;
 
   async function sharedFile(name, kind) {
     const cache = await caches.open(CACHE);
