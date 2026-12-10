@@ -155,7 +155,7 @@
   let active = null;
 
   async function start() {
-    if (src.needsSignIn()) return showEmpty("登录你的 Google 账号，读取 Drive 里的视频。", true);
+    if (src.needsSignIn()) return showEmpty(src.isOwner ? "用 Google 账号登录，就可以开始刷视频。" : "登录你的 Google 账号，读取 Drive 里的视频。", true);
     let cat;
     try { cat = await src.catalog(); } catch (e) { return showEmpty("读取视频目录失败：" + e.message, src.signIn); }
     $("#empty").classList.add("hidden");

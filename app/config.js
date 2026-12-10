@@ -6,7 +6,7 @@ window.SHUA_CONFIG = {
   driveFolderName: "ShuaZhongwen",
   // The login gatekeeper (tools/apps-script/Code.gs, deployed as a web app in the Drive owner's account).
   // Set: everyone signs in with Google and streams the shared files. Empty: owner-only Drive mode.
-  scriptUrl: "https://script.google.com/macros/s/AKfycbzUNTxXw5mGgbWT9gAmJU9X-idwi1mk_IqoA14jO-FYsu1W23snnHpxDyXm4Nt0Ow5C1Q/exec",
+  scriptUrl: "",  // https://script.google.com/macros/s/AKfycbzUNTxXw5mGgbWT9gAmJU9X-idwi1mk_IqoA14jO-FYsu1W23snnHpxDyXm4Nt0Ow5C1Q/exec
   // When the page runs on your PC (localhost), videos load from this folder instead of Drive.
   localLibrary: "../library/",
 };
