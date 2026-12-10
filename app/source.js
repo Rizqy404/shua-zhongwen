@@ -302,7 +302,11 @@
       session = null; sharedFiles = null; filesFresh = false;
       localStorage.removeItem("shua-session"); localStorage.removeItem("shua-files"); localStorage.removeItem("shua-pass"); pass = null;
     },
-    catalog: () => sharedFile("catalog.json", "json"),
+    // only clips whose video is already on Drive (uploads run in the background on the PC)
+    async catalog() {
+      const [cat, map] = await Promise.all([sharedFile("catalog.json", "json"), sharedMap()]);
+      return { ...cat, clips: cat.clips.filter((c) => map[c.id + ".mp4"] && map[c.id + ".json"]) };
+    },
     clip: (id) => sharedFile(id + ".json", "json"),
     videoUrl: (id) => sharedFile(id + ".mp4", "blob"),
     thumbUrl: (id) => sharedFile(id + ".jpg", "blob"),
