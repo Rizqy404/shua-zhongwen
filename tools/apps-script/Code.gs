@@ -45,7 +45,8 @@ function login(at) {
   const h = hash(email);
   seen(h);
   const body = Utilities.base64EncodeWebSafe(JSON.stringify({ h: h, o: owner ? 1 : 0, x: Date.now() + SESSION_DAYS * 864e5 }));
-  return { session: body + "." + sign(body), owner: owner, days: SESSION_DAYS };
+  // the email goes back only to the person who just signed in, so the app can show who is logged in
+  return { session: body + "." + sign(body), owner: owner, email: email, days: SESSION_DAYS };
 }
 
 function checkSession(s) {

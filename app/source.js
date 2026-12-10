@@ -278,10 +278,11 @@
     name: "Google 登录",
     needsSignIn: () => !session,
     isOwner: () => !!(session && session.owner),
+    account: () => (session && session.email) || "Google 账号",
     async signIn() {
       const at = await requestToken("select_account", LOGIN_SCOPE);
       const j = await script({ a: "login", at });
-      session = { s: j.session, owner: !!j.owner, exp: Date.now() + (j.days - 1) * 864e5 };
+      session = { s: j.session, owner: !!j.owner, email: j.email || "", exp: Date.now() + (j.days - 1) * 864e5 };
       localStorage.setItem("shua-session", JSON.stringify(session));
       // the sign-in pass was only needed to prove who you are
       token = null; localStorage.removeItem("shua-token");

@@ -714,6 +714,10 @@
     const isDrive = !!src.signIn;
     $("#signin-btn").classList.toggle("hidden", !isDrive || !src.needsSignIn());
     $("#signout-btn").classList.toggle("hidden", !isDrive || src.needsSignIn());
+    const email = src.account && !src.needsSignIn() ? src.account() : "";
+    $("#acct").classList.toggle("hidden", !email);
+    $("#acct-email").textContent = email + (src.isOwner && src.isOwner() ? "（管理员）" : "");
+    $("#switch-btn").classList.toggle("hidden", !src.account || src.needsSignIn());
   }
   $("#unhide-btn").onclick = () => {
     for (const id in hiddenUntil) delete hiddenUntil[id];
@@ -724,6 +728,12 @@
   $("#set-auto").onchange = (e) => { settings.autoResume = e.target.checked; store.set("settings", settings); };
   $("#set-py").onchange =(e) => { settings.py = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
   $("#signin-btn").onclick = () => src.signIn().then(() => { renderSettings(); showScreen("feed"); start(); }).catch((e) => toast(e.message));
+  // sign out and straight into Google's account chooser
+  $("#switch-btn").onclick = () => {
+    src.signOut(); feed.innerHTML = ""; cards.length = 0;
+    src.signIn().then(() => { renderSettings(); showScreen("feed"); start(); toast("已切换账号"); })
+      .catch((e) => { renderSettings(); showEmpty("已退出。", true); toast(e.message); });
+  };
   $("#signout-btn").onclick = () => { src.signOut(); renderSettings(); feed.innerHTML = ""; showEmpty("已退出。", true); };
 
   // ---------- level picker ----------
