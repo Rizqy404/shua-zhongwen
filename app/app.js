@@ -527,7 +527,10 @@
     } else if (id === "nope-confirm") {
       deleted.add(card.meta.id); store.set("deleted", [...deleted]);
       $("#nope").classList.add("hidden"); dropCard(card);
-      try { await src.trash(card.meta.id); toast("已删除（Drive 里移到了回收站）"); }
+      try {
+        const where = await src.trash(card.meta.id);
+        toast(where === "local" ? "已删除（这台手机上不再显示）" : "已删除（Drive 里移到了回收站）");
+      }
       catch (err) { toast("这台手机上不再显示；Drive 删除失败：" + err.message); }
     }
   });
@@ -569,7 +572,17 @@
       <div class="st-hlabels"><span>0点</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
       <h3>看得最多的视频</h3>
       ${topClips.length ? topClips.map(([id, n]) => `<div class="st-row"><span>${esc(titles[id] ? "@" + titles[id].creator + " " + titles[id].title : id)}</span><b>×${n}</b></div>`).join("") : `<p class="note">还没有看完的视频。</p>`}
-      <p class="note">隐藏中 ${Object.keys(hiddenUntil).length} 个 · 已删除 ${deleted.size} 个。数据只保存在这台手机上，点"导出"可以下载 JSON 以后分析。</p>`;
+      <p class="note">隐藏中 ${Object.keys(hiddenUntil).length} 个 · 已删除 ${deleted.size} 个。数据只保存在这台手机上，点"导出"可以下载 JSON 以后分析。</p>
+      <div id="st-users"></div>`;
+    // only you (the owner) see how many people use the app; nothing about who they are
+    if (src.isOwner && src.isOwner()) {
+      src.userStats().then((u) => {
+        const el = $("#st-users");
+        if (el && u && u.total != null) el.innerHTML = `<h3>用户（只有你能看到）</h3>
+          <div class="st-grid"><div><b>${u.total}</b><span>总用户</span></div><div><b>${u.today}</b><span>今天打开</span></div>
+          <div><b>${u.week}</b><span>最近 7 天</span></div><div><b>${u.newToday}</b><span>今天新用户</span></div></div>`;
+      }).catch(() => {});
+    }
   }
   $("#stats-export").onclick = () => {
     saveStats();

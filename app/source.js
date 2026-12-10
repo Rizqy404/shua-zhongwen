@@ -82,7 +82,7 @@
   }
   // renew a little before it runs out, so playback never stalls on a new clip
   document.addEventListener("pointerdown", () => {
-    if (signedBefore() && Date.now() > tokenExp - 5 * 60000) renewNow().catch(() => {});
+    if (!cfg.scriptUrl && signedBefore() && Date.now() > tokenExp - 5 * 60000) renewNow().catch(() => {});
   }, true);
 
   async function authToken() {
@@ -204,6 +204,110 @@
     },
   };
 
+  // ---------- signed-in friends: Google sign-in → the gatekeeper script → link-shared files ----------
+  // Friends never get access to your Drive: the script checks who they are, hands back a 30-day
+  // session and the list of clip files, and the files stream from their share links.
+  const LOGIN_SCOPE = "openid email";
+  let session = null;
+  try {
+    const s = JSON.parse(localStorage.getItem("shua-session") || "null");
+    if (s && s.exp > Date.now()) session = s;
+  } catch (e) { /* ignore */ }
+  let sharedFiles = null;
+  try { sharedFiles = JSON.parse(localStorage.getItem("shua-files") || "null"); } catch (e) { /* ignore */ }
+  let filesFresh = false;
+
+  async function script(params) {
+    const q = new URLSearchParams(params);
+    if (session) q.set("s", session.s);
+    const r = await fetch(cfg.scriptUrl + "?" + q);
+    if (!r.ok) throw new Error("服务器 " + r.status);
+    const j = await r.json();
+    if (j.error === "login") {
+      session = null; localStorage.removeItem("shua-session");
+      throw new Error("登录已过期，请重新登录");
+    }
+    if (j.error) throw new Error(j.error);
+    return j;
+  }
+  async function sharedMap() {
+    if (filesFresh && sharedFiles) return sharedFiles;
+    try {
+      sharedFiles = (await script({ a: "files" })).files;
+      filesFresh = true;
+      localStorage.setItem("shua-files", JSON.stringify(sharedFiles));
+    } catch (e) { if (!sharedFiles) throw e; }
+    return sharedFiles;
+  }
+  const linkUrl = (id) => `https://drive.usercontent.google.com/download?id=${id}&export=download`;
+
+  async function sharedFile(name, kind) {
+    const cache = await caches.open(CACHE);
+    const key = "/drive-cache/" + name;
+    let hit = await cache.match(key);
+    if (kind === "json") {
+      try {
+        const map = await sharedMap();
+        if (!map[name]) throw new Error("缺少文件 " + name);
+        const r = await fetch(linkUrl(map[name]));
+        if (!r.ok) throw new Error("下载 " + r.status);
+        const j = await r.json();
+        await cache.put(key, new Response(JSON.stringify(j), { headers: { "Content-Type": "application/json" } }));
+        return j;
+      } catch (e) { if (hit) return hit.json(); throw e; }
+    }
+    if (!hit) {
+      const map = await sharedMap();
+      if (!map[name]) throw new Error("缺少文件 " + name);
+      const r = await fetch(linkUrl(map[name]));
+      if (!r.ok) throw new Error("下载 " + r.status);
+      const blob = await r.blob();
+      const type = name.endsWith(".jpg") ? "image/jpeg" : "video/mp4";
+      await cache.put(key, new Response(blob, { headers: { "Content-Type": type } }));
+      if (name.endsWith(".mp4")) {
+        const keys = (await cache.keys()).filter((k) => k.url.endsWith(".mp4"));
+        for (const k of keys.slice(0, Math.max(0, keys.length - MAX_CACHED_VIDEOS))) await cache.delete(k);
+      }
+      hit = await cache.match(key);
+    }
+    return URL.createObjectURL(await hit.blob());
+  }
+
+  const shared = {
+    name: "Google 登录",
+    needsSignIn: () => !session,
+    isOwner: () => !!(session && session.owner),
+    async signIn() {
+      const at = await requestToken("select_account", LOGIN_SCOPE);
+      const j = await script({ a: "login", at });
+      session = { s: j.session, owner: !!j.owner, exp: Date.now() + (j.days - 1) * 864e5 };
+      localStorage.setItem("shua-session", JSON.stringify(session));
+      // the sign-in pass was only needed to prove who you are
+      token = null; localStorage.removeItem("shua-token");
+      return session;
+    },
+    signOut() {
+      session = null; sharedFiles = null; filesFresh = false;
+      localStorage.removeItem("shua-session"); localStorage.removeItem("shua-files");
+    },
+    catalog: () => sharedFile("catalog.json", "json"),
+    clip: (id) => sharedFile(id + ".json", "json"),
+    videoUrl: (id) => sharedFile(id + ".mp4", "blob"),
+    thumbUrl: (id) => sharedFile(id + ".jpg", "blob"),
+    async deletedIds() {
+      try { return await sharedFile("_deleted.json", "json"); } catch (e) { return []; }
+    },
+    // only the owner can remove clips from Drive; for friends the clip just disappears on their phone
+    async trash(id) {
+      if (!this.isOwner()) return "local";
+      await writeToken();
+      await drive.trash(id);
+      filesFresh = false;
+      return "drive";
+    },
+    userStats: () => script({ a: "stats" }),
+  };
+
   const forceDrive = new URLSearchParams(location.search).has("drive");
-  window.ShuaSource = isLocal && !forceDrive ? local : drive;
+  window.ShuaSource = isLocal && !forceDrive ? local : cfg.scriptUrl ? shared : drive;
 })();
