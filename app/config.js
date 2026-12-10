@@ -7,8 +7,6 @@ window.SHUA_CONFIG = {
   // The login gatekeeper (tools/apps-script/Code.gs, deployed as a web app in the Drive owner's account).
   // Set: everyone signs in with Google and streams the shared files. Empty: owner-only Drive mode.
   scriptUrl: "https://script.google.com/macros/s/AKfycbzUNTxXw5mGgbWT9gAmJU9X-idwi1mk_IqoA14jO-FYsu1W23snnHpxDyXm4Nt0Ow5C1Q/exec",
-  // Browser key for the Drive API, only accepted from rizqy404.github.io and only for the Drive API.
-  apiKey: "AIzaSyB_Q_1PFuimPR7f0OQM-eEsS1mhm9LkHiE",
   // When the page runs on your PC (localhost), videos load from this folder instead of Drive.
   localLibrary: "../library/",
 };

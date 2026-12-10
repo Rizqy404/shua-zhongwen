@@ -6,6 +6,7 @@
 const FOLDER = "ShuaZhongwen";
 const CLIENT_ID = "__CLIENT_ID__";
 const SESSION_DAYS = 30;
+const READER = "shua-reader@shua-zhongwen.iam.gserviceaccount.com"; // robot that can only read the video folder
 const OPEN_TO_ALL = true;          // false: only emails listed in the ALLOW script property (comma separated)
 
 function doGet(e) {
@@ -16,6 +17,7 @@ function doGet(e) {
     if (!who) return json({ error: "login" });
     seen(who.h);
     if (p.a === "files") return json({ files: fileMap(p.fresh === "1") });
+    if (p.a === "pass") return json(readerPass());
     if (p.a === "stats") return json(who.o ? userStats() : { error: "owner only" });
     return json({ error: "unknown action" });
   } catch (err) {
@@ -114,4 +116,30 @@ function fileMap(fresh) {
   chunks.fm_n = String(n);
   cache.putAll(chunks, 600);
   return map;
+}
+
+// ---------- download pass: a 1-hour, read-only token for the robot account ----------
+// Anonymous downloads of shared files get blocked as "automated traffic"; signed-in ones don't.
+// The robot can see only the ShuaZhongwen folder (shared with it as viewer), so its pass opens nothing else.
+function readerPass() {
+  // ask again for the Google Cloud permission if it was left unticked (no-op once granted)
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, ["https://www.googleapis.com/auth/cloud-platform"]);
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get("pass");
+  if (hit) return JSON.parse(hit);
+  const r = UrlFetchApp.fetch("https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/" + READER + ":generateAccessToken", {
+    method: "post", contentType: "application/json", muteHttpExceptions: true,
+    headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() },
+    payload: JSON.stringify({ scope: ["https://www.googleapis.com/auth/drive.readonly"], lifetime: "3600s" }),
+  });
+  if (r.getResponseCode() !== 200) throw new Error("pass " + r.getResponseCode() + " " + r.getContentText().slice(0, 200));
+  const t = JSON.parse(r.getContentText());
+  const out = { token: t.accessToken, exp: Date.parse(t.expireTime) };
+  cache.put("pass", JSON.stringify(out), 50 * 60);   // hand the same pass to everyone for 50 minutes
+  return out;
+}
+
+// check which permissions the script has (run from the editor)
+function grantedScopes() {
+  Logger.log(UrlFetchApp.fetch("https://oauth2.googleapis.com/tokeninfo?access_token=" + ScriptApp.getOAuthToken()).getContentText());
 }

@@ -239,8 +239,22 @@
     } catch (e) { if (!sharedFiles) throw e; }
     return sharedFiles;
   }
-  // public share links are blocked inside other websites; the Drive API with a key (locked to this site) is not
-  const linkUrl = (id) => `${API}/${id}?alt=media&key=${cfg.apiKey}`;
+  // Anonymous downloads of shared files get blocked as "automated traffic", so downloads are signed in
+  // with a 1-hour pass for a robot account that can only read the video folder (handed out by the script).
+  let pass = null;
+  try { pass = JSON.parse(localStorage.getItem("shua-pass") || "null"); } catch (e) { /* ignore */ }
+  async function readerPass(force) {
+    if (!force && pass && pass.exp > Date.now() + 120000) return pass.token;
+    pass = await script({ a: "pass" });
+    localStorage.setItem("shua-pass", JSON.stringify(pass));
+    return pass.token;
+  }
+  async function download(id) {
+    let r = await fetch(`${API}/${id}?alt=media`, { headers: { Authorization: "Bearer " + (await readerPass()) } });
+    if (r.status === 401 || r.status === 403) r = await fetch(`${API}/${id}?alt=media`, { headers: { Authorization: "Bearer " + (await readerPass(true)) } });
+    if (!r.ok) throw new Error("下载 " + r.status);
+    return r;
+  }
 
   async function sharedFile(name, kind) {
     const cache = await caches.open(CACHE);
@@ -250,9 +264,7 @@
       try {
         const map = await sharedMap();
         if (!map[name]) throw new Error("缺少文件 " + name);
-        const r = await fetch(linkUrl(map[name]));
-        if (!r.ok) throw new Error("下载 " + r.status);
-        const j = await r.json();
+        const j = await (await download(map[name])).json();
         await cache.put(key, new Response(JSON.stringify(j), { headers: { "Content-Type": "application/json" } }));
         return j;
       } catch (e) { if (hit) return hit.json(); throw e; }
@@ -260,9 +272,7 @@
     if (!hit) {
       const map = await sharedMap();
       if (!map[name]) throw new Error("缺少文件 " + name);
-      const r = await fetch(linkUrl(map[name]));
-      if (!r.ok) throw new Error("下载 " + r.status);
-      const blob = await r.blob();
+      const blob = await (await download(map[name])).blob();
       const type = name.endsWith(".jpg") ? "image/jpeg" : "video/mp4";
       await cache.put(key, new Response(blob, { headers: { "Content-Type": type } }));
       if (name.endsWith(".mp4")) {
@@ -290,7 +300,7 @@
     },
     signOut() {
       session = null; sharedFiles = null; filesFresh = false;
-      localStorage.removeItem("shua-session"); localStorage.removeItem("shua-files");
+      localStorage.removeItem("shua-session"); localStorage.removeItem("shua-files"); localStorage.removeItem("shua-pass"); pass = null;
     },
     catalog: () => sharedFile("catalog.json", "json"),
     clip: (id) => sharedFile(id + ".json", "json"),
