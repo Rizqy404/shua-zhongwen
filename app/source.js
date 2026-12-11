@@ -322,6 +322,8 @@
       return "drive";
     },
     userStats: () => script({ a: "stats" }),
+    // Drive space, written by tools/upload.py after each upload
+    storage: () => sharedFile("_storage.json", "json"),
   };
 
   const forceDrive = new URLSearchParams(location.search).has("drive");

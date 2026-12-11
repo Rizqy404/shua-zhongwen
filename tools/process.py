@@ -141,15 +141,12 @@ def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
     print(f"== {vid} {title[:30]}", flush=True)
     out_mp4 = LIB / f"{vid}.mp4"
     tmp_mp4 = LIB / f"{vid}.part.mp4"
-    ffmpeg("-i", str(src), "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'",
-           "-c:v", "libx264", "-preset", "medium", "-crf", "27", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp_mp4))
     if model is None:
         print("   loading whisper", model_name, flush=True)
         model = load_model(model_name)
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "a.wav"
-        ffmpeg("-i", str(tmp_mp4), "-ac", "1", "-ar", "16000", str(wav))
+        ffmpeg("-i", str(src), "-ac", "1", "-ar", "16000", str(wav))  # transcribe first: skipped clips are never re-encoded
         res = transcribe(model, wav)
     segs = []
     for s in res["segments"]:
@@ -161,11 +158,13 @@ def process_one(src, creator, cedict, jieba, pinyin, Style, model, model_name):
                      "py": " ".join(w["py"] for w in words if "py" in w),
                      "en": "", "words": words})
     if len(segs) < 3:  # music-only or near-silent: nothing to study
-        tmp_mp4.unlink()
         with open(LIB / "_skipped.txt", "a", encoding="utf-8") as f:
             f.write("\t".join([vid, f"{len(segs)} sentences", str(src)]) + "\n")
         print(f"   skipped: only {len(segs)} sentences", flush=True)
         return model
+    ffmpeg("-i", str(src), "-vf", "scale='if(gt(iw,ih),-2,720)':'if(gt(iw,ih),720,-2)'",
+           "-c:v", "libx264", "-preset", "medium", "-crf", "27", "-pix_fmt", "yuv420p",
+           "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(tmp_mp4))
     tmp_mp4.replace(out_mp4)
     ffmpeg("-i", str(out_mp4), "-ss", "00:00:01", "-frames:v", "1", "-vf", "scale=360:-2",
            "-q:v", "5", str(LIB / f"{vid}.jpg"))
@@ -217,8 +216,15 @@ def build_catalog():
         items.append({k: c[k] for k in ("id", "creator", "title", "date", "duration")} |
                      {"n": len(c["segments"]), "level": c.get("level", 0), "v": c.get("v", [])})
     items.sort(key=lambda x: x["date"], reverse=True)
-    (LIB / "catalog.json").write_text(json.dumps({"version": 1, "clips": items}, ensure_ascii=False,
-                                                 indent=1), encoding="utf-8")
+    # compact: the app downloads this on every start. v is grouped by level:
+    # v[i] = the clip's words at HSK level i+1, space separated (level 8 = beyond HSK)
+    for it in items:
+        groups = [[] for _ in range(8)]
+        for w, h in it["v"]:
+            groups[min(max(int(h or 8), 1), 8) - 1].append(w)
+        it["v"] = [" ".join(g) for g in groups]
+    (LIB / "catalog.json").write_text(json.dumps({"version": 2, "clips": items}, ensure_ascii=False,
+                                                 separators=(",", ":")), encoding="utf-8")
     print(f"catalog: {len(items)} clips")
 
 

@@ -10,7 +10,7 @@
   const today = () => new Date().toLocaleDateString("sv");
 
   // ---------- settings, usage, saved ----------
-  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true, subSize: 1, hiHsk: true, hiGram: true }, store.get("settings", {}));
+  const settings = Object.assign({ limit: 30, en: true, py: true, speed: 1, pauseEach: false, autoResume: true, mix: "fit", subSize: 1, hiHsk: true, hiGram: true }, store.get("settings", {}));
   const SUB_SIZES = [[0.8, "小"], [1, "中"], [1.2, "大"], [1.4, "特大"]];
   const applySubSize = () => document.documentElement.style.setProperty("--sub", settings.subSize);
   applySubSize();
@@ -165,8 +165,22 @@
       ids.forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]);
     } catch (e) { /* offline: use the local list */ }
     // random order each time, unseen clips first; clips far from your level sink a little
-    const key = new Map(cat.clips.map((c) => [c.id, Math.random() + difficultyScore(coverage(c))]));
-    const clips = cat.clips.filter((c) => !isOut(c.id)).sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (key.get(a.id) - key.get(b.id)));
+    // catalog v2 lists a clip's words grouped by level ("我 你", "朋友 …", …); v1 had [word, level] pairs
+    cat.clips.forEach((c) => {
+      if (typeof (c.v && c.v[0]) === "string") c.v = c.v.flatMap((g, i) => (g ? g.split(" ").map((w) => [w, i + 1]) : []));
+    });
+    // 视频难度: fit = your level first; easy / hard = the 40% of clips easiest / hardest for you
+    // (relative, so it works from 零基础 to HSK 7-9); all = no ordering
+    const mix = settings.mix || "fit";
+    let pool = cat.clips.filter((c) => !isOut(c.id));
+    if (mix === "easy" || mix === "hard") {
+      const ease = (c) => coverage(c) * 10 - (c.level || 0) / 10; // more known words first, then lower HSK level
+      pool.sort((a, b) => ease(b) - ease(a));
+      const n = Math.max(10, Math.round(pool.length * 0.4));
+      pool = mix === "easy" ? pool.slice(0, n) : pool.slice(-n);
+    }
+    const key = new Map(pool.map((c) => [c.id, Math.random() + (mix === "fit" ? difficultyScore(coverage(c)) : 0)]));
+    const clips = pool.sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (key.get(a.id) - key.get(b.id)));
     if (!clips.length) return showEmpty("没有可以看的视频了（都隐藏或删除了）。可以在设置里恢复隐藏的视频。");
     feed.innerHTML = "";
     cards.length = 0;
@@ -573,7 +587,7 @@
       <h3>看得最多的视频</h3>
       ${topClips.length ? topClips.map(([id, n]) => `<div class="st-row"><span>${esc(titles[id] ? "@" + titles[id].creator + " " + titles[id].title : id)}</span><b>×${n}</b></div>`).join("") : `<p class="note">还没有看完的视频。</p>`}
       <p class="note">隐藏中 ${Object.keys(hiddenUntil).length} 个 · 已删除 ${deleted.size} 个。数据只保存在这台手机上，点"导出"可以下载 JSON 以后分析。</p>
-      <div id="st-users"></div>`;
+      <div id="st-users"></div><div id="st-drive"></div>`;
     // only you (the owner) see how many people use the app; nothing about who they are
     if (src.isOwner && src.isOwner()) {
       src.userStats().then((u) => {
@@ -581,6 +595,13 @@
         if (el && u && u.total != null) el.innerHTML = `<h3>用户（只有你能看到）</h3>
           <div class="st-grid"><div><b>${u.total}</b><span>总用户</span></div><div><b>${u.today}</b><span>今天打开</span></div>
           <div><b>${u.week}</b><span>最近 7 天</span></div><div><b>${u.newToday}</b><span>今天新用户</span></div></div>`;
+      }).catch(() => {});
+      if (src.storage) src.storage().then((q) => {
+        const el = $("#st-drive");
+        if (!el || !q || !q.limit) return;
+        const pct = Math.round((q.used / q.limit) * 100), gb = (b) => (b / 1e9).toFixed(1);
+        el.innerHTML = (`<p class="dim">Drive 空间：${gb(q.used)} / ${gb(q.limit)} GB（${pct}%）`
+          + (pct >= 80 ? " ⚠ 快满了，可以加一个存储账号" : "") + "</p>");
       }).catch(() => {});
     }
   }
@@ -709,6 +730,7 @@
     $("#hidden-count").textContent = Object.keys(hiddenUntil).length;
     $("#source-name").textContent = src.name;
     $("#set-level").value = settings.level ?? 0;
+    $("#set-mix").value = settings.mix || "fit";
     $("#known-count").textContent = Object.values(words).filter((s) => s.k === true || (s.k === undefined && s.x >= KNOWN_AFTER)).length
       + " 个（另加 " + levelName(settings.level ?? 0) + " 以内的词）";
     const isDrive = !!src.signIn;
@@ -725,6 +747,7 @@
   };
   $("#set-limit").onchange = (e) => { settings.limit = Math.max(5, +e.target.value || 30); store.set("settings", settings); };
   $("#set-en").onchange = (e) => { settings.en = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
+  $("#set-mix").onchange = (e) => { settings.mix = e.target.value; store.set("settings", settings); restart(); };
   $("#set-auto").onchange = (e) => { settings.autoResume = e.target.checked; store.set("settings", settings); };
   $("#set-py").onchange =(e) => { settings.py = e.target.checked; store.set("settings", settings); cards.forEach(applyToggles); };
   $("#signin-btn").onclick = () => src.signIn().then(() => { renderSettings(); showScreen("feed"); start(); }).catch((e) => toast(e.message));
