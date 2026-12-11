@@ -235,11 +235,17 @@
     let cat;
     try { cat = await src.catalog(); } catch (e) { return showEmpty("读取视频目录失败：" + e.message, src.signIn); }
     $("#empty").classList.add("hidden");
-    // clips deleted on any phone are listed on Drive; leave them out everywhere
-    try {
-      const ids = await Promise.race([src.deletedIds(), new Promise((r) => setTimeout(() => r([]), 2500))]);
-      ids.forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]);
-    } catch (e) { /* offline: use the local list */ }
+    // clips deleted on any phone are listed on Drive; leave them out everywhere (checked in the background)
+    src.deletedIds().then((ids) => {
+      const fresh = ids.filter((id) => !deleted.has(id));
+      if (!fresh.length) return;
+      fresh.forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]);
+      pool = pool.filter((c) => !deleted.has(c.id));
+      for (const k of cards.filter((k) => deleted.has(k.meta.id) && k.index > (active ? active.index : -1))) {   // quietly, ahead of you
+        k.video.removeAttribute("src"); k.el.remove(); cards.splice(cards.indexOf(k), 1);
+      }
+      cards.forEach((c, i) => { c.index = i; });
+    }).catch(() => { /* offline: use the local list */ });
     // catalog v2 lists a clip's words grouped by level ("我 你", "朋友 …", …); v1 had [word, level] pairs
     cat.clips.forEach((c) => {
       if (typeof (c.v && c.v[0]) === "string") c.v = c.v.flatMap((g, i) => (g ? g.split(" ").map((w) => [w, i + 1]) : []));

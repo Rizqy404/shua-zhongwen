@@ -233,24 +233,38 @@
     if (j.error) throw new Error(j.error);
     return j;
   }
-  async function sharedMap() {
-    if (filesFresh && sharedFiles) return sharedFiles;
-    try {
-      sharedFiles = (await script({ a: "files" })).files;
-      filesFresh = true;
+  // the file list: the copy saved on this phone answers at once; a fresh one is fetched in the background
+  let mapLoading = null;
+  function refreshMap() {
+    if (!mapLoading) mapLoading = script({ a: "files" }).then((j) => {
+      sharedFiles = j.files; filesFresh = true;
       localStorage.setItem("shua-files", JSON.stringify(sharedFiles));
-    } catch (e) { if (!sharedFiles) throw e; }
-    return sharedFiles;
+      return sharedFiles;
+    }).finally(() => { mapLoading = null; });
+    return mapLoading;
+  }
+  async function sharedMap() {
+    if (sharedFiles) { if (!filesFresh) refreshMap().catch(() => {}); return sharedFiles; }
+    return refreshMap();
+  }
+  async function fileId(name) {
+    const map = await sharedMap();
+    if (map[name]) return map[name];
+    const fresh = filesFresh ? map : await refreshMap();   // a file newer than the saved list
+    if (!fresh[name]) throw new Error("缺少文件 " + name);
+    return fresh[name];
   }
   // Anonymous downloads of shared files get blocked as "automated traffic", so downloads are signed in
   // with a 1-hour pass for a robot account that can only read the video folder (handed out by the script).
   let pass = null;
   try { pass = JSON.parse(localStorage.getItem("shua-pass") || "null"); } catch (e) { /* ignore */ }
+  let passLoading = null;
   async function readerPass(force) {
-    if (!force && pass && pass.exp > Date.now() + 120000) return pass.token;
-    pass = await script({ a: "pass" });
-    localStorage.setItem("shua-pass", JSON.stringify(pass));
-    return pass.token;
+    if (!force && pass && pass.exp > Date.now() + 5 * 60000) return pass.token;  // ≥5 min left: enough for a clip
+    if (!passLoading) passLoading = script({ a: "pass" }).then((p) => {
+      pass = p; localStorage.setItem("shua-pass", JSON.stringify(pass)); return pass.token;
+    }).finally(() => { passLoading = null; });
+    return passLoading;
   }
   async function download(id) {
     let r = await fetch(`${API}/${id}?alt=media`, { headers: { Authorization: "Bearer " + (await readerPass()) } });
@@ -259,23 +273,32 @@
     return r;
   }
 
+  let streamOk = null;
+  function canStream() {
+    if (streamOk === null) streamOk = navigator.serviceWorker && navigator.serviceWorker.controller
+      ? fetch("stream/ping").then((r) => r.status === 204).catch(() => false) : Promise.resolve(false);
+    return streamOk;
+  }
+  // get the pass and the file list moving as soon as the app opens
+  if (session && cfg.scriptUrl) { readerPassSoon(); }
+  function readerPassSoon() { setTimeout(() => { readerPass().catch(() => {}); if (!filesFresh) refreshMap().catch(() => {}); }, 0); }
+
   async function sharedFile(name, kind) {
     const cache = await caches.open(CACHE);
     const key = "/drive-cache/" + name;
     let hit = await cache.match(key);
     if (kind === "json") {
-      try {
-        const map = await sharedMap();
-        if (!map[name]) throw new Error("缺少文件 " + name);
-        const j = await (await download(map[name])).json();
+      const fetchJson = async () => {
+        const j = await (await download(await fileId(name))).json();
         await cache.put(key, new Response(JSON.stringify(j), { headers: { "Content-Type": "application/json" } }));
         return j;
-      } catch (e) { if (hit) return hit.json(); throw e; }
+      };
+      // saved copy first (instant), fresh copy for next time; first time ever: wait for it
+      if (hit && name !== "_deleted.json") { fetchJson().catch(() => {}); return hit.json(); }
+      try { return await fetchJson(); } catch (e) { if (hit) return hit.json(); throw e; }
     }
     if (!hit) {
-      const map = await sharedMap();
-      if (!map[name]) throw new Error("缺少文件 " + name);
-      const blob = await (await download(map[name])).blob();
+      const blob = await (await download(await fileId(name))).blob();
       const type = name.endsWith(".jpg") ? "image/jpeg" : "video/mp4";
       await cache.put(key, new Response(blob, { headers: { "Content-Type": type } }));
       if (name.endsWith(".mp4")) {
@@ -311,7 +334,15 @@
       return { ...cat, clips: cat.clips.filter((c) => map[c.id + ".mp4"] && map[c.id + ".json"]) };
     },
     clip: (id) => sharedFile(id + ".json", "json"),
-    videoUrl: (id) => sharedFile(id + ".mp4", "blob"),
+    // stream through the service worker when it can (plays after the first second has arrived);
+    // otherwise download the whole file first
+    async videoUrl(id) {
+      const name = id + ".mp4";
+      const hit = await (await caches.open(CACHE)).match("/drive-cache/" + name);
+      if (hit) return URL.createObjectURL(await hit.blob());
+      if (await canStream()) return new URL(`stream/${await fileId(name)}?t=${encodeURIComponent(await readerPass())}`, location.href).href;
+      return sharedFile(name, "blob");
+    },
     thumbUrl: (id) => sharedFile(id + ".jpg", "blob"),
     async deletedIds() {
       try { return await sharedFile("_deleted.json", "json"); } catch (e) { return []; }
