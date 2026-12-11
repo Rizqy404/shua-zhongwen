@@ -600,8 +600,10 @@
         const el = $("#st-drive");
         if (!el || !q || !q.limit) return;
         const pct = Math.round((q.used / q.limit) * 100), gb = (b) => (b / 1e9).toFixed(1);
-        el.innerHTML = (`<p class="dim">Drive 空间：${gb(q.used)} / ${gb(q.limit)} GB（${pct}%）`
-          + (pct >= 80 ? " ⚠ 快满了，可以加一个存储账号" : "") + "</p>");
+        const each = (q.accounts || []).length > 1
+          ? q.accounts.map((a) => `${esc(a.name)} ${gb(a.used)}/${gb(a.limit)}`).join(" · ") : "";
+        el.innerHTML = `<p class="dim">Drive 空间：${gb(q.used)} / ${gb(q.limit)} GB（${pct}%）`
+          + (pct >= 80 ? " ⚠ 快满了，可以加一个存储账号" : "") + (each ? "<br>" + each : "") + "</p>";
       }).catch(() => {});
     }
   }

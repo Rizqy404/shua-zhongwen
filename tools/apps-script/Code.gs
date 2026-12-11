@@ -106,10 +106,16 @@ function fileMap(fresh) {
       if (Object.keys(parts).length === n) return JSON.parse(Array.from({ length: n }, (_, i) => parts["fm_" + i]).join(""));
     }
   }
-  const folders = DriveApp.getFoldersByName(FOLDER);
+  const folders = DriveApp.getRootFolder().getFoldersByName(FOLDER); // yours, not the extra folders shared with you
   if (!folders.hasNext()) throw new Error("folder not found");
-  const it = folders.next().getFiles(), map = {};
-  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) map[f.getName()] = f.getId(); }
+  const main = folders.next(), map = {};
+  const add = (folder) => { const it = folder.getFiles(); while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) map[f.getName()] = f.getId(); } };
+  add(main);
+  // extra storage accounts: tools/upload.py lists their folders (shared read-only with you) in _folders.json
+  if (map["_folders.json"]) {
+    const extra = JSON.parse(DriveApp.getFileById(map["_folders.json"]).getBlob().getDataAsString() || "[]");
+    extra.forEach((id) => { try { add(DriveApp.getFolderById(id)); } catch (e) { /* folder gone or unshared */ } });
+  }
   const s = JSON.stringify(map), chunks = {}, size = 90000;
   let n = 0;
   for (let i = 0; i < s.length; i += size) chunks["fm_" + n++] = s.slice(i, i + size);

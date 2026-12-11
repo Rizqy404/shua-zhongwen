@@ -2,7 +2,8 @@
 """Upload library/ to the ShuaZhongwen folder in Google Drive, with no browser tab to keep awake.
 
 Sign in once (opens the browser; pick the Drive account and Allow):
-  python tools/upload.py login
+  python tools/upload.py login                 # the main account (owner of the app)
+  python tools/upload.py login store2          # an extra storage account, any name you like
 Then, any time:
   python tools/upload.py            # one upload pass
   python tools/upload.py --watch    # a pass every 10 minutes, until you close the window
@@ -11,7 +12,10 @@ Same rules as tools/upload.html:
   - new files are uploaded, catalog.json last so the app never lists a clip that is still uploading
   - .json files are re-uploaded when changed on the PC; videos and covers only once
   - clips deleted in the app (in the Drive trash or in _deleted.json) are never uploaded again
-It also writes _storage.json (Drive space used) for the owner's stats screen and warns at 80% full.
+More space: new clips go to the first account with room (main first, then the extra accounts in
+name order); each clip's video, cover and subtitles stay together in one account. Extra folders are
+shared read-only with the main account and the robot, and listed in _folders.json, so the app finds
+them. _storage.json (space per account) feeds the owner's stats screen.
 
 Needs data/oauth_desktop.json: {"client_id": ..., "client_secret": ...} of a "Desktop app"
 OAuth client in the shua-zhongwen Google Cloud project. The sign-in is kept in data/drive_token.json
@@ -27,7 +31,7 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -35,14 +39,16 @@ import requests
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "library"
 CLIENT = ROOT / "data" / "oauth_desktop.json"
-TOKEN = ROOT / "data" / "drive_token.json"
+TOKEN = ROOT / "data" / "drive_token.json"          # the main account
+TOKENS = ROOT / "data" / "drive_tokens"             # extra storage accounts, one file each
+READER = "shua-reader@shua-zhongwen.iam.gserviceaccount.com"  # robot that streams to friends
+KEEP_FREE = 300_000_000                              # leave room in each account for mail and photos
 FOLDER = "ShuaZhongwen"
 SCOPE = "https://www.googleapis.com/auth/drive"
 API = "https://www.googleapis.com/drive/v3/files"
 UP = "https://www.googleapis.com/upload/drive/v3/files"
 TYPES = {"mp4": "video/mp4", "jpg": "image/jpeg", "json": "application/json"}
 EVERY = 10 * 60
-WARN_AT = 0.8
 
 
 def log(msg):
@@ -56,7 +62,7 @@ def client():
 
 
 # ---------- sign-in: OAuth for installed apps (loopback redirect + PKCE) ----------
-def login(hint=None):
+def login(name="main", hint=None):
     c = client()
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -102,15 +108,22 @@ def login(hint=None):
     t = r.json()
     if "refresh_token" not in t:
         sys.exit("Google returned no refresh token; run login again")
-    TOKEN.write_text(json.dumps({"refresh_token": t["refresh_token"]}), encoding="utf-8")
-    log("signed in ✓ (kept in data/drive_token.json; no need to sign in again)")
+    path = token_path(name)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"refresh_token": t["refresh_token"]}), encoding="utf-8")
+    log(f"signed in ✓ as '{name}' (kept in {path.relative_to(ROOT)}; no need to sign in again)")
+
+
+def token_path(name):
+    return TOKEN if name == "main" else TOKENS / f"{name}.json"
 
 
 class Drive:
-    def __init__(self):
-        if not TOKEN.exists():
-            sys.exit("not signed in yet: run  python tools/upload.py login")
-        self.refresh = json.loads(TOKEN.read_text(encoding="utf-8"))["refresh_token"]
+    def __init__(self, name="main"):
+        path = token_path(name)
+        if not path.exists():
+            sys.exit(f"'{name}' not signed in yet: run  python tools/upload.py login" + ("" if name == "main" else " " + name))
+        self.refresh = json.loads(path.read_text(encoding="utf-8"))["refresh_token"]
         self.token, self.exp = None, 0
         self.s = requests.Session()
 
@@ -121,7 +134,7 @@ class Drive:
                 "client_id": c["client_id"], "client_secret": c["client_secret"],
                 "refresh_token": self.refresh, "grant_type": "refresh_token"}, timeout=30)
             if r.status_code == 400 and "invalid_grant" in r.text:
-                sys.exit("the saved sign-in was revoked: run  python tools/upload.py login")
+                sys.exit("a saved sign-in was revoked: run  python tools/upload.py login [NAME] again")
             r.raise_for_status()
             t = r.json()
             self.token, self.exp = t["access_token"], time.time() + t["expires_in"] - 120
@@ -163,63 +176,144 @@ def ts(iso):
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
 
 
-def run(d):
-    folders = d.list(f"name='{FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents")
-    if folders:
-        folder = folders[0]["id"]
-    else:
-        folder = d.call("POST", API, json={"name": FOLDER, "mimeType": "application/vnd.google-apps.folder"}).json()["id"]
-        log("created folder " + FOLDER)
-    existing = {f["name"]: f for f in d.list(f"'{folder}' in parents and trashed=false")}
-    trashed = {f["name"] for f in d.list(f"'{folder}' in parents and trashed=true")}
-    deleted = set(d.call("GET", f"{API}/{existing['_deleted.json']['id']}", params={"alt": "media"}).json()) \
-        if "_deleted.json" in existing else set()
-    names = sorted((p.name for p in LIB.iterdir() if p.suffix in (".mp4", ".jpg", ".json") and ".part." not in p.name),
-                   key=lambda n: n == "catalog.json")
-    up = upd = skip = 0
-    for name in names:
-        ext, have = name.rsplit(".", 1)[1], existing.get(name)
-        if name in trashed or name.rsplit(".", 1)[0] in deleted:
-            skip += 1
-            continue
-        if have and (ext != "json" or (LIB / name).stat().st_mtime <= ts(have["modifiedTime"])):
-            skip += 1
-            continue
-        data = (LIB / name).read_bytes()
-        if have:
-            d.update(have["id"], data, TYPES[ext])
-            upd += 1
+def gb(b):
+    return round(b / 1e9, 1)
+
+
+class Account:
+    """One Google account's ShuaZhongwen folder: the main one, or an extra storage account."""
+
+    def __init__(self, name):
+        self.name, self.d = name, Drive(name)
+        q = self.d.call("GET", "https://www.googleapis.com/drive/v3/about",
+                        params={"fields": "storageQuota,user(emailAddress)"}).json()
+        self.email = q["user"]["emailAddress"]
+        self.used, self.limit = int(q["storageQuota"].get("usage", 0)), int(q["storageQuota"].get("limit", 0) or 0)
+        folders = self.d.list(f"name='{FOLDER}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents")
+        if folders:
+            self.folder = folders[0]["id"]
         else:
-            d.create(name, folder, data, TYPES[ext])
-            log(f"uploaded {name} ({len(data) // 1024} KB)")
-            up += 1
-    log(f"done ✓  new {up}, updated {upd}, unchanged {skip}")
-    storage(d, folder, existing)
+            self.folder = self.d.call("POST", API, json={"name": FOLDER, "mimeType": "application/vnd.google-apps.folder"}).json()["id"]
+            log(f"[{name}] created folder {FOLDER}")
+        self.files = {f["name"]: f for f in self.d.list(f"'{self.folder}' in parents and trashed=false")}
+        self.trashed = {f["name"] for f in self.d.list(f"'{self.folder}' in parents and trashed=true")}
+
+    def free(self):
+        return (self.limit - self.used - KEEP_FREE) if self.limit else 1 << 50
+
+    def share_with(self, emails):
+        """Extra folders: the main account (the login script lists the files) and the robot (friends' downloads) may read."""
+        have = {p.get("emailAddress", "").lower() for p in self.d.call(
+            "GET", f"{API}/{self.folder}/permissions", params={"fields": "permissions(emailAddress)"}).json()["permissions"]}
+        for e in emails:
+            if e.lower() not in have:
+                self.d.call("POST", f"{API}/{self.folder}/permissions", params={"sendNotificationEmail": "false"},
+                            json={"role": "reader", "type": "user", "emailAddress": e})
+                log(f"[{self.name}] folder shared (read-only) with {e}")
+
+    def put(self, name, data):
+        mime = TYPES[name.rsplit(".", 1)[1]]
+        if name in self.files:
+            self.d.update(self.files[name]["id"], data, mime)
+        else:
+            self.d.create(name, self.folder, data, mime)
+            self.files[name] = {"id": None, "modifiedTime": datetime.now(timezone.utc).isoformat()}
+            self.used += len(data)
+
+    def trash(self, name):
+        fid = self.files.pop(name)["id"]
+        if fid:
+            self.d.call("PATCH", f"{API}/{fid}", json={"trashed": True})
 
 
-def storage(d, folder, existing):
-    q = d.call("GET", "https://www.googleapis.com/drive/v3/about", params={"fields": "storageQuota"}).json()["storageQuota"]
-    used, limit = int(q.get("usage", 0)), int(q.get("limit", 0) or 0)
-    share = used / limit if limit else 0
-    gb = lambda b: round(b / 1e9, 1)
-    log(f"Drive space: {gb(used)} of {gb(limit)} GB ({share:.0%})")
-    if share >= WARN_AT:
-        log(f"⚠ Drive is {share:.0%} full: time to add another storage account")
-    data = json.dumps({"used": used, "limit": limit, "at": int(time.time())}).encode()
-    if "_storage.json" in existing:
-        d.update(existing["_storage.json"]["id"], data, "application/json")
-    else:
-        d.create("_storage.json", folder, data, "application/json")
+def accounts():
+    """main first, then the extra storage accounts in name order (data/drive_tokens/*.json)."""
+    names = ["main"] + sorted(p.stem for p in TOKENS.glob("*.json"))
+    return [Account(n) for n in names]
+
+
+def run():
+    accts = accounts()
+    main, extra = accts[0], accts[1:]
+    for a in extra:
+        a.share_with([main.email, READER])
+    deleted = set(main.d.call("GET", f"{API}/{main.files['_deleted.json']['id']}", params={"alt": "media"}).json()) \
+        if "_deleted.json" in main.files else set()
+    trashed = set().union(*(a.trashed for a in accts))
+    where = {}  # clip id -> the account that holds its video
+    for a in accts:
+        for n in a.files:
+            if n.endswith(".mp4"):
+                where.setdefault(n[:-4], a)
+
+    # clips deleted in the app: free their space in every account (the app can only trash files in main)
+    cleaned = 0
+    for a in accts:
+        for n in [n for n in a.files if n.rsplit(".", 1)[0] in deleted]:
+            a.trash(n)
+            cleaned += 1
+
+    local = sorted(p.name for p in LIB.iterdir() if p.suffix in (".mp4", ".jpg", ".json") and ".part." not in p.name)
+    clips = sorted({n.rsplit(".", 1)[0] for n in local if n != "catalog.json"})
+    up = upd = skip = 0
+    full = False
+    for cid in clips:
+        names = [n for n in (cid + ".mp4", cid + ".jpg", cid + ".json") if (LIB / n).exists()]
+        if cid in deleted or any(n in trashed for n in names):
+            skip += len(names)
+            continue
+        a = where.get(cid)
+        if a is None:  # a new clip: the first account with room for all its files
+            size = sum((LIB / n).stat().st_size for n in names)
+            a = next((x for x in accts if x.free() > size), None)
+            if a is None:
+                full = True
+                skip += len(names)
+                continue
+            where[cid] = a
+        for n in names:
+            have = a.files.get(n)
+            if have and (not n.endswith(".json") or (LIB / n).stat().st_mtime <= ts(have["modifiedTime"])):
+                skip += 1
+                continue
+            data = (LIB / n).read_bytes()
+            a.put(n, data)
+            if have:
+                upd += 1
+            else:
+                up += 1
+                if not n.endswith(".json"):
+                    log(f"[{a.name}] uploaded {n} ({len(data) // 1024} KB)")
+
+    # bookkeeping files live in main; catalog.json last, so the app never lists a clip that is still uploading
+    main.put("_folders.json", json.dumps([a.folder for a in extra]).encode())
+    main.put("_storage.json", json.dumps({
+        "used": sum(a.used for a in accts), "limit": sum(a.limit for a in accts), "at": int(time.time()),
+        "accounts": [{"name": a.name, "used": a.used, "limit": a.limit} for a in accts]}).encode())
+    cat = main.files.get("catalog.json")
+    if not cat or (LIB / "catalog.json").stat().st_mtime > ts(cat["modifiedTime"]):
+        main.put("catalog.json", (LIB / "catalog.json").read_bytes())
+        upd += 1
+    log(f"done ✓  new {up}, updated {upd}, unchanged {skip}" + (f", freed {cleaned} deleted" if cleaned else ""))
+    for a in accts:
+        share = a.used / a.limit if a.limit else 0
+        log(f"[{a.name}] Drive space: {gb(a.used)} of {gb(a.limit)} GB ({share:.0%})")
+    total = sum(max(a.free(), 0) for a in accts)
+    if full:
+        log("⚠ every storage account is full: some new clips were NOT uploaded. Add one with  python tools/upload.py login NAME")
+    elif total < 1e9:
+        log(f"⚠ only {gb(total)} GB left in total: time to add a storage account (python tools/upload.py login NAME)")
 
 
 def main():
     args = sys.argv[1:]
     if args[:1] == ["login"]:
-        return login(args[1] if len(args) > 1 else None)
-    d = Drive()
+        rest = args[1:]
+        name = rest.pop(0) if rest and "@" not in rest[0] else "main"
+        return login(name, rest[0] if rest else None)
     while True:
         try:
-            run(d)
+            run()
         except SystemExit:
             raise
         except Exception as e:  # network trouble: try again next round

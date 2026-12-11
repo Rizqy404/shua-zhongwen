@@ -115,7 +115,7 @@
 
   async function fileMap() {
     if (files) return files;
-    const q = encodeURIComponent(`name='${cfg.driveFolderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+    const q = encodeURIComponent(`name='${cfg.driveFolderName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents`);
     const f = await driveFetch(`${API}?q=${q}&fields=files(id,name)`);
     if (!f.files.length) throw new Error(`Drive 里没有找到文件夹「${cfg.driveFolderName}」`);
     const folder = folderId = f.files[0].id;
@@ -196,7 +196,10 @@
       for (const ext of ["mp4", "json", "jpg"]) {
         const name = id + "." + ext;
         if (!map[name]) continue;
-        await driveWrite(`${API}/${map[name]}?fields=id`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) });
+        // clips in an extra storage account can't be trashed from here: _deleted.json hides them,
+        // and tools/upload.py frees their space on its next run
+        try { await driveWrite(`${API}/${map[name]}?fields=id`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ trashed: true }) }); }
+        catch (e) { if (!/40[34]/.test(e.message)) throw e; }
         delete map[name];
       }
       const cache = await caches.open(CACHE);
