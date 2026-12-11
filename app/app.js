@@ -174,44 +174,55 @@
   // 2. within it, an unseen clip that suits your level; a clip you've seen comes back only when
   //    every clip has been watched (oldest first)
   const EXPLORE = 1 / 6;
-  let pool = [], inFeed = new Set(), mixMode = "fit", newest = 0;
+  let pool = [], allClips = [], inFeed = new Set(), mixMode = "fit", newest = 0;
   const pull = (creator, sample) => Math.exp(1.2 * interest("c:" + creator) + 0.6 * interest("t:" + topicOf(sample)));
   function clipScore(c) {
     const fit = mixMode === "fit" ? -1.5 * difficultyScore(coverage(c)) : 0;
     const isNew = newest - Date.parse(c.date) < 3 * 864e5 ? 0.3 : 0;
     return fit + isNew + Math.random() * 0.5;
   }
+  // a creator you like whose clips you've all seen: say so once, then replay theirs (oldest first)
+  const LIKED_ENOUGH = 0.5, toldDone = new Set(), shownAt = new Map();
   function pickNext() {
-    let cand = pool.filter((c) => !inFeed.has(c.id) && !seen.has(c.id));
-    if (!cand.length) {   // everything watched: replay the ones seen longest ago
-      const old = pool.filter((c) => !inFeed.has(c.id)).sort((a, b) => (lastSeen[a.id] || 0) - (lastSeen[b.id] || 0));
-      if (!old.length) return null;
-      inFeed.add(old[0].id);
-      return old[0];
-    }
-    let pick;
-    if (mixMode === "all") pick = cand[Math.floor(Math.random() * cand.length)];
+    if (!pool.length) return null;
+    const by = new Map();
+    pool.forEach((c) => { if (!by.has(c.creator)) by.set(c.creator, []); by.get(c.creator).push(c); });
+    const isFresh = (c) => !seen.has(c.id) && !inFeed.has(c.id);
+    const unseenOf = (k) => by.get(k).filter(isFresh);
+    const anyUnseen = pool.some(isFresh);
+    // accounts in the running: ones with unseen clips, plus finished ones you like (to replay)
+    let creators = [...by.keys()].filter((k) => unseenOf(k).length || !anyUnseen || interest("c:" + k) > LIKED_ENOUGH);
+    let who;
+    if (mixMode === "all") who = creators[Math.floor(Math.random() * creators.length)];
     else {
-      const by = new Map();
-      cand.forEach((c) => { if (!by.has(c.creator)) by.set(c.creator, []); by.get(c.creator).push(c); });
       // even a favourite leaves at least 2 of every 10 clips to other accounts
       const last10 = cards.slice(-10).map((k) => k.meta.creator);
-      let creators = [...by.keys()];
       const capped = creators.filter((k) => last10.filter((x) => x === k).length < 8);
       if (capped.length) creators = capped;
-      let who;
       const explore = Math.random() < EXPLORE && creators.length > 1;
       // explore: accounts you've hardly tried (or liked but seen little of) come first; ones you skip stay rare
       const tried = (k) => (taste["c:" + k] || { n: 0 }).n;
       const w = creators.map((k) => explore
-        ? (interest("c:" + k) < -1 ? 0.1 : 1 + Math.max(0, interest("c:" + k))) / (1 + tried(k)) : pull(k, by.get(k)[0]));
-      let r = Math.random() * w.reduce((a, b) => a + b, 0);
+        ? (unseenOf(k).length ? (interest("c:" + k) < -1 ? 0.1 : 1 + Math.max(0, interest("c:" + k))) / (1 + tried(k)) : 0)
+        : pull(k, by.get(k)[0]));
+      if (!w.some((x) => x > 0)) w.fill(1);
+      let r = Math.random() * w.reduce((x, y) => x + y, 0);
       who = creators.find((k, i) => (r -= w[i]) <= 0) || creators[creators.length - 1];
-      pick = by.get(who).reduce((best, c) => { const v = clipScore(c); return v > best[1] ? [c, v] : best; }, [null, -1e9])[0];
     }
-    inFeed.add(pick.id);
+    const fresh = unseenOf(who);
+    let pick;
+    if (fresh.length) pick = fresh.reduce((best, c) => { const v = clipScore(c); return v > best[1] ? [c, v] : best; }, [null, -1e9])[0];
+    else {
+      const recent = new Set(cards.slice(-10).map((k) => k.meta.id));
+      const when = (c) => Math.max(lastSeen[c.id] || 0, shownAt.get(c.id) || 0);
+      const opts = by.get(who).filter((c) => !recent.has(c.id));
+      pick = (opts.length ? opts : by.get(who)).sort((x, y) => when(x) - when(y))[0];
+      pick = Object.assign({}, pick, { replay: true });
+    }
+    inFeed.add(pick.id); shownAt.set(pick.id, Date.now() + cards.length);
     return pick;
   }
+
   function extendFeed(n) {
     for (let i = 0; i < n; i++) {
       const c = pickNext(); if (!c) break;
@@ -266,6 +277,7 @@
     // (relative, so it works from 零基础 to HSK 7-9); all = no ordering
     const mix = settings.mix || "fit";
     pool = cat.clips.filter((c) => !isOut(c.id));
+    allClips = cat.clips;
     if (mix === "easy" || mix === "hard") {
       const ease = (c) => coverage(c) * 10 - (c.level || 0) / 10; // more known words first, then lower HSK level
       pool.sort((a, b) => ease(b) - ease(a));
@@ -395,6 +407,10 @@
     active = card;
     card.visitSec = 0;
     if (card.index >= cards.length - 3) extendFeed(4);
+    if (card.meta.replay && !toldDone.has(card.meta.creator)) {
+      toldDone.add(card.meta.creator);
+      toast(`@${card.meta.creator} 的视频都看完了，现在开始重播`);
+    }
     showWatched(card);          // badge reflects views before this one
     card.countedView = false;   // this visit counts once it is mostly watched
     await loadCard(card);
@@ -665,6 +681,10 @@
     const maxH = Math.max(1, ...hours);
     let streak = 0; for (let i = 0; ; i++) { const t = new Date(Date.now() - i * 864e5).toLocaleDateString("sv"); if ((days[t]?.watch || 0) >= 60) streak++; else if (i) break; else continue; }
     const titles = {}; cards.forEach((c) => { titles[c.meta.id] = c.meta; });
+    // seen / total per creator: a finished one means it's time to add more of their videos
+    const per = {};
+    allClips.filter((c) => !deleted.has(c.id)).forEach((c) => { const p = per[c.creator] || (per[c.creator] = [0, 0]); p[1]++; if (seen.has(c.id)) p[0]++; });
+    const progress = Object.entries(per).map(([k, [n, t]]) => [k, n, t]).sort((a, b) => b[1] / b[2] - a[1] / a[2]);
     const topClips = Object.entries(views).sort((a, b) => b[1] - a[1]).slice(0, 5);
     $("#stats-body").innerHTML = `
       <div class="st-grid">
@@ -680,6 +700,8 @@
         <small>${x ? Math.round(x.watch / 60) : 0}′</small><em>${t.slice(5)}</em><small>${x ? x.swipes : 0} 刷</small></div>`).join("")}</div>
       <h3>最喜欢的博主（按观看时间）</h3>
       ${topC.length ? topC.map(([k, v]) => `<div class="st-row"><span>@${esc(k)}</span><div class="st-meter"><i style="width:${(100 * v / totalC).toFixed(1)}%"></i></div><b>${Math.round(100 * v / totalC)}%</b></div>`).join("") : `<p class="note">还没有数据，先去刷几个视频。</p>`}
+      <h3>每个博主看了多少</h3>
+      ${progress.map(([k, n, t]) => `<div class="st-row"><span>@${esc(k)}</span><div class="st-meter"><i style="width:${(100 * n / t).toFixed(1)}%"></i></div><b>${n >= t ? "✓ 看完了" : n + "/" + t}</b></div>`).join("")}
       <h3>一天中什么时候看</h3>
       <div class="st-hours">${hours.map((v, h) => `<i title="${h}点 ${Math.round(v / 60)}分钟" style="height:${Math.max(2, Math.round(100 * v / maxH))}%"></i>`).join("")}</div>
       <div class="st-hlabels"><span>0点</span><span>6</span><span>12</span><span>18</span><span>23</span></div>
