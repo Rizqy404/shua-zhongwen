@@ -132,6 +132,82 @@
     views[card.meta.id] = (views[card.meta.id] || 0) + 1; store.set("views", views);
   }
 
+  // ---------- For You: learns on this phone what you like, per creator and per topic ----------
+  // taste[key] = { v: running score (-3 … +3), n: how many signals }; keys "c:<creator>" and "t:<topic>"
+  const taste = store.get("taste", {});
+  const lastSeen = store.get("lastSeen", {});   // id -> time of your last visit
+  const liked = new Set(store.get("liked", [])); // clips you watched through or saved from: may come back
+  const TOPICS = [["袁温暖", "情感语录"], ["一句心理", "心理测试"], ["心理", "心理测试"], ["印尼小惠", "印尼语言文化"],
+    ["曜林", "印尼实地"], ["印尼", "印尼实地"], ["ggsgamer", "中文教学"], ["拾光故事", "故事短剧"], ["徐狮虎", "故事短剧"]];
+  const topicOf = (meta) => (TOPICS.find(([k]) => (meta.creator || "").includes(k)) || [0, meta.creator || "?"])[1];
+  const interest = (key) => { const t = taste[key]; return t ? t.v * Math.min(1, t.n / 3) : 0; }; // trust grows with signals
+  let tasteDirty = false;
+  function feel(meta, sig) {  // sig: -3 (deleted) … +2 (watched again)
+    for (const key of ["c:" + meta.creator, "t:" + topicOf(meta)]) {
+      const t = taste[key] || (taste[key] = { v: 0, n: 0 });
+      t.v = Math.max(-3, Math.min(3, t.v * 0.85 + sig * 0.5)); t.n++;
+    }
+    tasteDirty = true;
+    if (sig >= 1) liked.add(meta.id); else if (sig < 0) liked.delete(meta.id);
+  }
+  // what one visit to a clip says about it
+  function judgeVisit(card) {
+    const sec = card.visitSec || 0, d = card.video.duration || card.meta.duration || 30, f = sec / d;
+    card.visitSec = 0;
+    if (!card.clip) return;                         // never loaded (fast scroll past)
+    lastSeen[card.meta.id] = Date.now();
+    if (sec < 3 && f < 0.15) feel(card.meta, -1);   // swiped away right away
+    else if (f >= 1.1) feel(card.meta, 2);          // watched more than once
+    else if (f >= 0.6) feel(card.meta, 1);          // watched most of it
+    else if (f >= 0.25) feel(card.meta, 0.2);
+    else feel(card.meta, -0.4);
+  }
+  function saveTaste() {
+    if (!tasteDirty) return;
+    tasteDirty = false;
+    store.set("taste", taste); store.set("lastSeen", lastSeen); store.set("liked", [...liked]);
+  }
+  setInterval(saveTaste, 10000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { if (active) judgeVisit(active); saveTaste(); } });
+
+  // the next clips are picked while you scroll, so the feed follows what you just did
+  const EXPLORE = 0.2, REWATCH = 0.1, REWATCH_DAYS = 3;
+  let pool = [], inFeed = new Set(), mixMode = "fit", newest = 0;
+  function score(c) {
+    const fit = mixMode === "fit" ? -1.5 * difficultyScore(coverage(c)) : 0;
+    const fresh = seen.has(c.id) ? -1 : 0.6 + (newest - Date.parse(c.date) < 3 * 864e5 ? 0.3 : 0);
+    return interest("c:" + c.creator) + 0.7 * interest("t:" + topicOf(c)) + fit + fresh + Math.random() * 0.8;
+  }
+  function pickNext() {
+    const recent = cards.slice(-5).map((k) => k.meta.creator), lastC = recent[recent.length - 1];
+    const varied = (c) => c.creator !== lastC && recent.filter((x) => x === c.creator).length < 2;
+    let cand = pool.filter((c) => !inFeed.has(c.id) && varied(c));
+    if (!cand.length) cand = pool.filter((c) => !inFeed.has(c.id));
+    if (!cand.length) return null;
+    const r = Math.random();
+    let pick = null;
+    if (mixMode === "all") pick = cand[Math.floor(Math.random() * cand.length)];
+    else if (r < REWATCH) {             // gentle review: a clip you liked, a few days later
+      const old = cand.filter((c) => liked.has(c.id) && Date.now() - (lastSeen[c.id] || 0) > REWATCH_DAYS * 864e5);
+      if (old.length) pick = old[Math.floor(Math.random() * old.length)];
+    } else if (r < REWATCH + EXPLORE) { // explore: unseen clips from creators you rarely watch
+      const fresh = cand.filter((c) => !seen.has(c.id));
+      const n = (c) => (taste["c:" + c.creator] || { n: 0 }).n;
+      fresh.sort((a, b) => n(a) - n(b) + (Math.random() - 0.5) * 4);
+      pick = fresh[0] || null;
+    }
+    if (!pick) pick = cand.reduce((best, c) => { const v = score(c); return v > best[1] ? [c, v] : best; }, [null, -1e9])[0];
+    inFeed.add(pick.id);
+    return pick;
+  }
+  function extendFeed(n) {
+    for (let i = 0; i < n; i++) {
+      const c = pickNext(); if (!c) break;
+      const card = makeCard(c, cards.length);
+      cards.push(card); feedIO.observe(card.el); nearIO.observe(card.el);
+    }
+  }
+
   function toast(msg) {
     const t = $("#toast");
     t.textContent = msg; t.classList.remove("hidden");
@@ -164,7 +240,6 @@
       const ids = await Promise.race([src.deletedIds(), new Promise((r) => setTimeout(() => r([]), 2500))]);
       ids.forEach((id) => deleted.add(id)); store.set("deleted", [...deleted]);
     } catch (e) { /* offline: use the local list */ }
-    // random order each time, unseen clips first; clips far from your level sink a little
     // catalog v2 lists a clip's words grouped by level ("我 你", "朋友 …", …); v1 had [word, level] pairs
     cat.clips.forEach((c) => {
       if (typeof (c.v && c.v[0]) === "string") c.v = c.v.flatMap((g, i) => (g ? g.split(" ").map((w) => [w, i + 1]) : []));
@@ -172,29 +247,29 @@
     // 视频难度: fit = your level first; easy / hard = the 40% of clips easiest / hardest for you
     // (relative, so it works from 零基础 to HSK 7-9); all = no ordering
     const mix = settings.mix || "fit";
-    let pool = cat.clips.filter((c) => !isOut(c.id));
+    pool = cat.clips.filter((c) => !isOut(c.id));
     if (mix === "easy" || mix === "hard") {
       const ease = (c) => coverage(c) * 10 - (c.level || 0) / 10; // more known words first, then lower HSK level
       pool.sort((a, b) => ease(b) - ease(a));
       const n = Math.max(10, Math.round(pool.length * 0.4));
       pool = mix === "easy" ? pool.slice(0, n) : pool.slice(-n);
     }
-    const key = new Map(pool.map((c) => [c.id, Math.random() + (mix === "fit" ? difficultyScore(coverage(c)) : 0)]));
-    const clips = pool.sort((a, b) => (seen.has(a.id) - seen.has(b.id)) || (key.get(a.id) - key.get(b.id)));
-    if (!clips.length) return showEmpty("没有可以看的视频了（都隐藏或删除了）。可以在设置里恢复隐藏的视频。");
+    if (!pool.length) return showEmpty("没有可以看的视频了（都隐藏或删除了）。可以在设置里恢复隐藏的视频。");
+    if (active) judgeVisit(active);
     feed.innerHTML = "";
     cards.length = 0;
-    clips.forEach((c, i) => cards.push(makeCard(c, i)));
-    const io = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) activate(e.target._card); }), { root: feed, threshold: 0.6 });
-    // covers only for cards near the screen, so hundreds of clips don't mean hundreds of Drive requests
-    const near = new IntersectionObserver((ents) => ents.forEach((e) => {
-      if (!e.isIntersecting) return;
-      near.unobserve(e.target);
-      const card = e.target._card;
-      src.thumbUrl(card.meta.id).then((u) => { if (!card.video.poster) card.video.poster = u; }).catch(() => {});
-    }), { root: feed, rootMargin: "200% 0px" });
-    cards.forEach((c) => { io.observe(c.el); near.observe(c.el); });
+    inFeed = new Set(); mixMode = mix;
+    newest = Math.max(...pool.map((c) => Date.parse(c.date) || 0));
+    extendFeed(6);
   }
+  const feedIO = new IntersectionObserver((ents) => ents.forEach((e) => { if (e.isIntersecting) activate(e.target._card); }), { root: feed, threshold: 0.6 });
+  // covers only for cards near the screen, so hundreds of clips don't mean hundreds of Drive requests
+  const nearIO = new IntersectionObserver((ents) => ents.forEach((e) => {
+    if (!e.isIntersecting) return;
+    nearIO.unobserve(e.target);
+    const card = e.target._card;
+    src.thumbUrl(card.meta.id).then((u) => { if (!card.video.poster) card.video.poster = u; }).catch(() => {});
+  }), { root: feed, rootMargin: "200% 0px" });
 
   // the 1-hour Google pass ran out: the next tap renews it (no account picker), then loading continues
   window.addEventListener("shua-need-tap", () => {
@@ -298,8 +373,10 @@
 
   async function activate(card) {
     if (active === card) return;
-    if (active) { active.video.pause(); active.loop = false; statDay().swipes++; }
+    if (active) { active.video.pause(); active.loop = false; statDay().swipes++; judgeVisit(active); }
     active = card;
+    card.visitSec = 0;
+    if (card.index >= cards.length - 3) extendFeed(4);
     showWatched(card);          // badge reflects views before this one
     card.countedView = false;   // this visit counts once it is mostly watched
     await loadCard(card);
@@ -396,6 +473,7 @@
       sd.watch += dt; sd.hours[new Date().getHours()] += dt;
       sd.creators[who] = (sd.creators[who] || 0) + dt;
       stats.clips[c.meta.id] = (stats.clips[c.meta.id] || 0) + dt;
+      c.visitSec = (c.visitSec || 0) + dt;
       const segs = c.clip.segments;
       const t = c.video.currentTime;
       const d = c.video.duration || 0;
@@ -462,7 +540,7 @@
       const s = segs[card.seg]; if (!s) return;
       const k = saved.findIndex((x) => x.kind === "sentence" && x.zh === s.zh);
       if (k >= 0) { saved.splice(k, 1); toast("已取消收藏"); }
-      else { saved.unshift({ kind: "sentence", zh: s.zh, py: s.py, en: s.en, clip: card.meta.id, s: s.s, e: s.e, box: 0, due: 0 }); toast("已收藏这句"); }
+      else { saved.unshift({ kind: "sentence", zh: s.zh, py: s.py, en: s.en, clip: card.meta.id, s: s.s, e: s.e, box: 0, due: 0 }); feel(card.meta, 1); toast("已收藏这句"); }
       store.set("saved", saved); renderSub(card, card.seg); renderSheet();
     } else if (a === "shadow") shadow(card);
     else if (a === "more") openSheet(card);
@@ -521,6 +599,7 @@
   }
   function dropCard(card) {
     const i = cards.indexOf(card);
+    if (cards.length - i < 3) extendFeed(3);
     const next = cards[i + 1] || cards[i - 1];
     card.video.pause(); card.video.removeAttribute("src"); card.video.load();
     if (active === card) active = null;
@@ -535,11 +614,13 @@
     if (!card) return;
     if (id === "nope-hide") {
       hiddenUntil[card.meta.id] = Date.now() + HIDE_DAYS * 864e5; store.set("hidden", hiddenUntil);
+      card.visitSec = 0; feel(card.meta, -2);
       $("#nope").classList.add("hidden"); dropCard(card); toast(`已隐藏 ${HIDE_DAYS} 天`);
     } else if (id === "nope-del") {
       $("#nope-del").classList.add("hidden"); $("#nope-confirm").classList.remove("hidden");
     } else if (id === "nope-confirm") {
       deleted.add(card.meta.id); store.set("deleted", [...deleted]);
+      card.visitSec = 0; feel(card.meta, -3);
       $("#nope").classList.add("hidden"); dropCard(card);
       try {
         const where = await src.trash(card.meta.id);
@@ -663,7 +744,8 @@
   }
   $("#pop-close").onclick = () => $("#popup").classList.add("hidden");
   $("#pop-save").onclick = () => {
-    if (popWord && !saved.some((x) => x.kind === "word" && x.zh === popWord.zh)) { saved.unshift(popWord); store.set("saved", saved); toast("已收藏 " + popWord.zh); }
+    if (popWord && !saved.some((x) => x.kind === "word" && x.zh === popWord.zh)) { saved.unshift(popWord); store.set("saved", saved); toast("已收藏 " + popWord.zh);
+      const m = cards.find((k) => k.meta.id === popWord.clip); if (m) feel(m.meta, 0.7); }
     $("#popup").classList.add("hidden");
   };
 
