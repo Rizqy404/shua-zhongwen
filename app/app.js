@@ -136,19 +136,17 @@
   // taste[key] = { v: running score (-3 … +3), n: how many signals }; keys "c:<creator>" and "t:<topic>"
   const taste = store.get("taste", {});
   const lastSeen = store.get("lastSeen", {});   // id -> time of your last visit
-  const liked = new Set(store.get("liked", [])); // clips you watched through or saved from: may come back
   const TOPICS = [["袁温暖", "情感语录"], ["一句心理", "心理测试"], ["心理", "心理测试"], ["印尼小惠", "印尼语言文化"],
     ["曜林", "印尼实地"], ["印尼", "印尼实地"], ["ggsgamer", "中文教学"], ["拾光故事", "故事短剧"], ["徐狮虎", "故事短剧"]];
   const topicOf = (meta) => (TOPICS.find(([k]) => (meta.creator || "").includes(k)) || [0, meta.creator || "?"])[1];
-  const interest = (key) => { const t = taste[key]; return t ? t.v * Math.min(1, t.n / 3) : 0; }; // trust grows with signals
+  const interest = (key) => { const t = taste[key]; return t ? t.v * Math.min(1, t.n / 2) : 0; }; // trust grows with signals
   let tasteDirty = false;
   function feel(meta, sig) {  // sig: -3 (deleted) … +2 (watched again)
     for (const key of ["c:" + meta.creator, "t:" + topicOf(meta)]) {
       const t = taste[key] || (taste[key] = { v: 0, n: 0 });
-      t.v = Math.max(-3, Math.min(3, t.v * 0.85 + sig * 0.5)); t.n++;
+      t.v = Math.max(-3, Math.min(3, t.v * 0.8 + sig * 0.6)); t.n++;
     }
     tasteDirty = true;
-    if (sig >= 1) liked.add(meta.id); else if (sig < 0) liked.delete(meta.id);
   }
   // what one visit to a clip says about it
   function judgeVisit(card) {
@@ -165,38 +163,52 @@
   function saveTaste() {
     if (!tasteDirty) return;
     tasteDirty = false;
-    store.set("taste", taste); store.set("lastSeen", lastSeen); store.set("liked", [...liked]);
+    store.set("taste", taste); store.set("lastSeen", lastSeen);
   }
   setInterval(saveTaste, 10000);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { if (active) judgeVisit(active); saveTaste(); } });
 
-  // the next clips are picked while you scroll, so the feed follows what you just did
-  const EXPLORE = 0.2, REWATCH = 0.1, REWATCH_DAYS = 3;
+  // the next clips are picked while you scroll, so the feed follows what you just did.
+  // 1. choose an account: the more you like it, the more often it comes (a clear favourite gets ~70-80%);
+  //    1 in 6 picks explores an account you have hardly tried, so new favourites can show up
+  // 2. within it, an unseen clip that suits your level; a clip you've seen comes back only when
+  //    every clip has been watched (oldest first)
+  const EXPLORE = 1 / 6;
   let pool = [], inFeed = new Set(), mixMode = "fit", newest = 0;
-  function score(c) {
+  const pull = (creator, sample) => Math.exp(1.2 * interest("c:" + creator) + 0.6 * interest("t:" + topicOf(sample)));
+  function clipScore(c) {
     const fit = mixMode === "fit" ? -1.5 * difficultyScore(coverage(c)) : 0;
-    const fresh = seen.has(c.id) ? -1 : 0.6 + (newest - Date.parse(c.date) < 3 * 864e5 ? 0.3 : 0);
-    return interest("c:" + c.creator) + 0.7 * interest("t:" + topicOf(c)) + fit + fresh + Math.random() * 0.8;
+    const isNew = newest - Date.parse(c.date) < 3 * 864e5 ? 0.3 : 0;
+    return fit + isNew + Math.random() * 0.5;
   }
   function pickNext() {
-    const recent = cards.slice(-5).map((k) => k.meta.creator), lastC = recent[recent.length - 1];
-    const varied = (c) => c.creator !== lastC && recent.filter((x) => x === c.creator).length < 2;
-    let cand = pool.filter((c) => !inFeed.has(c.id) && varied(c));
-    if (!cand.length) cand = pool.filter((c) => !inFeed.has(c.id));
-    if (!cand.length) return null;
-    const r = Math.random();
-    let pick = null;
-    if (mixMode === "all") pick = cand[Math.floor(Math.random() * cand.length)];
-    else if (r < REWATCH) {             // gentle review: a clip you liked, a few days later
-      const old = cand.filter((c) => liked.has(c.id) && Date.now() - (lastSeen[c.id] || 0) > REWATCH_DAYS * 864e5);
-      if (old.length) pick = old[Math.floor(Math.random() * old.length)];
-    } else if (r < REWATCH + EXPLORE) { // explore: unseen clips from creators you rarely watch
-      const fresh = cand.filter((c) => !seen.has(c.id));
-      const n = (c) => (taste["c:" + c.creator] || { n: 0 }).n;
-      fresh.sort((a, b) => n(a) - n(b) + (Math.random() - 0.5) * 4);
-      pick = fresh[0] || null;
+    let cand = pool.filter((c) => !inFeed.has(c.id) && !seen.has(c.id));
+    if (!cand.length) {   // everything watched: replay the ones seen longest ago
+      const old = pool.filter((c) => !inFeed.has(c.id)).sort((a, b) => (lastSeen[a.id] || 0) - (lastSeen[b.id] || 0));
+      if (!old.length) return null;
+      inFeed.add(old[0].id);
+      return old[0];
     }
-    if (!pick) pick = cand.reduce((best, c) => { const v = score(c); return v > best[1] ? [c, v] : best; }, [null, -1e9])[0];
+    let pick;
+    if (mixMode === "all") pick = cand[Math.floor(Math.random() * cand.length)];
+    else {
+      const by = new Map();
+      cand.forEach((c) => { if (!by.has(c.creator)) by.set(c.creator, []); by.get(c.creator).push(c); });
+      // even a favourite leaves at least 2 of every 10 clips to other accounts
+      const last10 = cards.slice(-10).map((k) => k.meta.creator);
+      let creators = [...by.keys()];
+      const capped = creators.filter((k) => last10.filter((x) => x === k).length < 8);
+      if (capped.length) creators = capped;
+      let who;
+      const explore = Math.random() < EXPLORE && creators.length > 1;
+      // explore: accounts you've hardly tried (or liked but seen little of) come first; ones you skip stay rare
+      const tried = (k) => (taste["c:" + k] || { n: 0 }).n;
+      const w = creators.map((k) => explore
+        ? (interest("c:" + k) < -1 ? 0.1 : 1 + Math.max(0, interest("c:" + k))) / (1 + tried(k)) : pull(k, by.get(k)[0]));
+      let r = Math.random() * w.reduce((a, b) => a + b, 0);
+      who = creators.find((k, i) => (r -= w[i]) <= 0) || creators[creators.length - 1];
+      pick = by.get(who).reduce((best, c) => { const v = clipScore(c); return v > best[1] ? [c, v] : best; }, [null, -1e9])[0];
+    }
     inFeed.add(pick.id);
     return pick;
   }

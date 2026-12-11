@@ -1,5 +1,5 @@
 // Keeps the app shell available offline. Videos are cached separately by source.js.
-const SHELL = "shua-shell-v6";
+const SHELL = "shua-shell-v7";
 const FILES = ["./", "index.html", "style.css", "app.js", "source.js", "config.js", "manifest.webmanifest", "icon.svg", "icon-192.png"];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
